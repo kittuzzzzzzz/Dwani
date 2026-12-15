@@ -210,10 +210,8 @@ class AppUpdateService extends ChangeNotifier {
 
   static const Duration autoCheckInterval = Duration(hours: 12);
 
-  /// Optional built-in default update source (e.g. 'owner/repo' or manifest URL).
-  /// Leave empty until a release repository or manifest endpoint is configured,
-  /// or configure it directly inside Settings -> App Updates.
-  static const String defaultSourceUrl = '';
+  /// Built-in GitHub repository source for in-app updates.
+  static const String defaultSourceUrl = 'kittuzzzzzzz/Dwani';
 
   final http.Client _client = http.Client();
 

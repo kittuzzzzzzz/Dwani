@@ -244,6 +244,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('In-App Updates'), findsOneWidget);
+    expect(find.text('Ready to check for updates'), findsOneWidget);
+    expect(find.textContaining('kittuzzzzzzz/Dwani'), findsWidgets);
+
+    await updater.setSourceUrl('');
+    await tester.pumpAndSettle();
     expect(find.text('Configure an Update Source'), findsOneWidget);
   });
 }
