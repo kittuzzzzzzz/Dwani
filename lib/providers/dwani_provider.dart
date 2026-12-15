@@ -1,0 +1,2731 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:just_audio/just_audio.dart' as ja;
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/music_models.dart';
+import '../services/audio_visualizer_service.dart';
+import '../services/background_playback_service.dart';
+import '../services/crystal_clear_audio_service.dart';
+import '../services/download_service.dart';
+import '../services/dwani_audio_handler.dart';
+import '../services/home_widget_service.dart';
+import '../services/jiosaavn_service.dart';
+import '../services/lossless_audio_service.dart';
+import '../services/lyrics_service.dart';
+import '../services/shake_to_skip_service.dart';
+import '../services/spotify_service.dart';
+import '../services/windows_audio_proxy.dart';
+import '../services/ytmusic_service.dart';
+import '../theme/dwani_theme.dart';
+import '../widgets/artwork_image.dart';
+
+enum DwaniRepeatMode { off, all, one }
+
+class DwaniSettingsProvider extends ChangeNotifier {
+  static const _keyTheme = 'dwani_theme_mode';
+  static const _keyPlayerTheme = 'dwani_player_theme';
+  static const _keyCountry = 'dwani_country_code';
+  static const _keyAudioQuality = 'dwani_audio_quality';
+  static const _keyLosslessDirect = 'dwani_lossless_direct';
+  static const _keyCrystalClearEnabled = 'dwani_crystal_clear_enabled';
+  static const _keyCrystalClearPreset = 'dwani_crystal_clear_preset';
+  static const _keyCrystalClearLevel = 'dwani_crystal_clear_level';
+  static const _keyCrystalClearDeMud = 'dwani_crystal_clear_demud';
+  static const _keyLiquidGlassEnabled = 'dwani_liquid_glass_enabled';
+  static const _keyBackgroundPlayEnabled = 'dwani_background_play_enabled';
+  static const _keyShakeToSkipEnabled = 'dwani_shake_to_skip_enabled';
+  static const _keyShakeSensitivity = 'dwani_shake_sensitivity';
+  static const _keyLyricsProvider = 'dwani_lyrics_provider';
+  static const MethodChannel _liquidGlassChannel =
+      MethodChannel('com.music.dwani.dwani_music/liquid_glass');
+
+  DwaniThemeMode _themeMode = DwaniThemeMode.cyberPulse;
+  DwaniPlayerThemeMode _playerTheme = DwaniPlayerThemeMode.auroraGlass;
+  String _countryCode = 'IN';
+
+  AudioQualityTier _audioQuality = AudioQualityTier.lossless;
+  bool _losslessDirectMode = false;
+  AudioOutputCapabilities _outputCapabilities = const AudioOutputCapabilities();
+
+  bool _crystalClearEnabled = true;
+  CrystalClearPreset _crystalClearPreset = CrystalClearPreset.pureClarity;
+  double _crystalClearLevel = 0.7;
+  bool _crystalClearDeMud = true;
+  CrystalClearStatus _crystalClearStatus = const CrystalClearStatus(enabled: true);
+  int? _lastAudioSessionId;
+  bool _liquidGlassEnabled = true;
+  bool _liquidGlassSupported =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  int? _androidSdkInt;
+  bool _backgroundPlayEnabled = true;
+  bool _shakeToSkipEnabled = true;
+  ShakeSensitivity _shakeSensitivity = ShakeSensitivity.medium;
+  bool _shakeSupported =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  LyricsProviderType _lyricsProvider = LyricsProviderType.auto;
+
+  DwaniThemeMode get themeMode => _themeMode;
+  DwaniPlayerThemeMode get playerTheme => _playerTheme;
+  String get countryCode => _countryCode;
+
+  AudioQualityTier get audioQuality => _audioQuality;
+  bool get losslessDirectMode => _losslessDirectMode;
+  AudioOutputCapabilities get outputCapabilities => _outputCapabilities;
+
+  bool get crystalClearEnabled => _crystalClearEnabled;
+  CrystalClearPreset get crystalClearPreset => _crystalClearPreset;
+  double get crystalClearLevel => _crystalClearLevel;
+  bool get crystalClearDeMud => _crystalClearDeMud;
+  CrystalClearStatus get crystalClearStatus => _crystalClearStatus;
+
+  bool get liquidGlassEnabled => _liquidGlassEnabled;
+  bool get liquidGlassSupported => _liquidGlassSupported;
+  bool get isLiquidGlassActive =>
+      _liquidGlassSupported && _liquidGlassEnabled;
+  int? get androidSdkInt => _androidSdkInt;
+  bool get backgroundPlayEnabled => _backgroundPlayEnabled;
+  bool get shakeToSkipEnabled => _shakeToSkipEnabled;
+  ShakeSensitivity get shakeSensitivity => _shakeSensitivity;
+  bool get shakeSupported => _shakeSupported;
+  bool get isShakeToSkipActive => _shakeSupported && _shakeToSkipEnabled;
+  LyricsProviderType get lyricsProvider => _lyricsProvider;
+
+  @visibleForTesting
+  void debugSetLiquidGlassSupported(bool supported, {int? sdkInt}) {
+    _liquidGlassSupported = supported;
+    _androidSdkInt = sdkInt;
+    notifyListeners();
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final themeStr = prefs.getString(_keyTheme);
+    if (themeStr != null) {
+      _themeMode = DwaniThemeMode.values.firstWhere(
+        (e) => e.name == themeStr,
+        orElse: () => DwaniThemeMode.cyberPulse,
+      );
+    }
+    final playerThemeStr = prefs.getString(_keyPlayerTheme);
+    if (playerThemeStr != null) {
+      _playerTheme = DwaniPlayerThemeMode.values.firstWhere(
+        (e) => e.name == playerThemeStr,
+        orElse: () => DwaniPlayerThemeMode.auroraGlass,
+      );
+    }
+    _countryCode = prefs.getString(_keyCountry) ?? 'IN';
+
+    final qualityStr = prefs.getString(_keyAudioQuality);
+    if (qualityStr != null) {
+      _audioQuality = AudioQualityTier.values.firstWhere(
+        (e) => e.name == qualityStr,
+        orElse: () => AudioQualityTier.lossless,
+      );
+    }
+    _losslessDirectMode = prefs.getBool(_keyLosslessDirect) ?? false;
+
+    _crystalClearEnabled = prefs.getBool(_keyCrystalClearEnabled) ?? true;
+    final presetStr = prefs.getString(_keyCrystalClearPreset);
+    if (presetStr != null) {
+      _crystalClearPreset = CrystalClearPreset.values.firstWhere(
+        (e) => e.name == presetStr,
+        orElse: () => CrystalClearPreset.pureClarity,
+      );
+    }
+    _crystalClearLevel =
+        (prefs.getDouble(_keyCrystalClearLevel) ?? 0.7).clamp(0.0, 1.0);
+    _crystalClearDeMud = prefs.getBool(_keyCrystalClearDeMud) ?? true;
+    _crystalClearStatus = CrystalClearStatus(
+      enabled: _crystalClearEnabled && !_losslessDirectMode,
+      engineName: _crystalClearEnabled
+          ? 'Ready — awaiting active playback session'
+          : 'Bypassed',
+    );
+    _liquidGlassEnabled = prefs.getBool(_keyLiquidGlassEnabled) ?? true;
+    _liquidGlassSupported =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    _backgroundPlayEnabled =
+        prefs.getBool(_keyBackgroundPlayEnabled) ?? true;
+    _shakeToSkipEnabled = prefs.getBool(_keyShakeToSkipEnabled) ?? true;
+    final shakeSensStr = prefs.getString(_keyShakeSensitivity);
+    if (shakeSensStr != null) {
+      _shakeSensitivity = ShakeSensitivity.values.firstWhere(
+        (e) => e.name == shakeSensStr,
+        orElse: () => ShakeSensitivity.medium,
+      );
+    }
+    _shakeSupported =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final lyricsProvStr = prefs.getString(_keyLyricsProvider);
+    if (lyricsProvStr != null) {
+      _lyricsProvider = LyricsProviderType.values.firstWhere(
+        (e) => e.name == lyricsProvStr,
+        orElse: () => LyricsProviderType.auto,
+      );
+    }
+
+    notifyListeners();
+    unawaited(refreshOutputCapabilities());
+    unawaited(_refreshLiquidGlassSupport());
+    unawaited(_refreshShakeSupport());
+    unawaited(
+      BackgroundPlaybackService.instance
+          .setBackgroundPlayEnabled(_backgroundPlayEnabled),
+    );
+    unawaited(
+      ShakeToSkipService.instance.configure(
+        enabled: isShakeToSkipActive,
+        sensitivity: _shakeSensitivity,
+      ),
+    );
+  }
+
+  Future<void> _refreshShakeSupport() async {
+    final supported = await ShakeToSkipService.instance.queryHardwareSupport();
+    if (supported != null && _shakeSupported != supported) {
+      _shakeSupported = supported;
+      notifyListeners();
+      unawaited(
+        ShakeToSkipService.instance.configure(
+          enabled: isShakeToSkipActive,
+          sensitivity: _shakeSensitivity,
+        ),
+      );
+    }
+  }
+
+  Future<void> _refreshLiquidGlassSupport() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      if (_liquidGlassSupported) {
+        _liquidGlassSupported = false;
+        notifyListeners();
+      }
+      return;
+    }
+    try {
+      final info = await _liquidGlassChannel
+          .invokeMapMethod<String, dynamic>('getSupportInfo');
+      if (info != null) {
+        final supported = info['supported'] as bool? ?? true;
+        final sdkInt = info['sdkInt'] as int?;
+        if (_liquidGlassSupported != supported || _androidSdkInt != sdkInt) {
+          _liquidGlassSupported = supported;
+          _androidSdkInt = sdkInt;
+          notifyListeners();
+        }
+      }
+    } catch (_) {
+      // Keep platform default when native channel is unavailable (e.g. unit tests).
+    }
+  }
+
+  Future<void> setLiquidGlassEnabled(bool enabled) async {
+    _liquidGlassEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLiquidGlassEnabled, enabled);
+  }
+
+  Future<void> setBackgroundPlayEnabled(bool enabled) async {
+    _backgroundPlayEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyBackgroundPlayEnabled, enabled);
+    await BackgroundPlaybackService.instance.setBackgroundPlayEnabled(enabled);
+    if (enabled) {
+      unawaited(
+        BackgroundPlaybackService.instance
+            .requestNotificationPermission(force: true),
+      );
+    }
+  }
+
+  Future<void> setShakeToSkipEnabled(bool enabled) async {
+    _shakeToSkipEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyShakeToSkipEnabled, enabled);
+    await ShakeToSkipService.instance.configure(
+      enabled: isShakeToSkipActive,
+      sensitivity: _shakeSensitivity,
+    );
+  }
+
+  Future<void> setShakeSensitivity(ShakeSensitivity sensitivity) async {
+    _shakeSensitivity = sensitivity;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyShakeSensitivity, sensitivity.name);
+    await ShakeToSkipService.instance.configure(
+      enabled: isShakeToSkipActive,
+      sensitivity: _shakeSensitivity,
+    );
+  }
+
+  Future<void> refreshOutputCapabilities() async {
+    _outputCapabilities = await LosslessAudioService.instance.getOutputCapabilities();
+    notifyListeners();
+  }
+
+  Future<void> setThemeMode(DwaniThemeMode mode) async {
+    _themeMode = mode;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyTheme, mode.name);
+  }
+
+  Future<void> setPlayerTheme(DwaniPlayerThemeMode mode) async {
+    _playerTheme = mode;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPlayerTheme, mode.name);
+  }
+
+  Future<void> setCountryCode(String code) async {
+    _countryCode = code;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyCountry, code);
+  }
+
+  Future<void> setLyricsProvider(LyricsProviderType provider) async {
+    _lyricsProvider = provider;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyLyricsProvider, provider.name);
+  }
+
+  Future<void> setAudioQuality(AudioQualityTier tier) async {
+    _audioQuality = tier;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAudioQuality, tier.name);
+  }
+
+  Future<void> setLosslessDirectMode(bool enabled, {int? sampleRateHz}) async {
+    _losslessDirectMode = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLosslessDirect, enabled);
+    await applyLosslessDirectMode(sampleRateHz: sampleRateHz);
+    await applyCrystalClearAudio();
+  }
+
+  Future<void> applyLosslessDirectMode({int? sampleRateHz}) async {
+    _outputCapabilities = await LosslessAudioService.instance.applyBitPerfectMode(
+      enabled: _losslessDirectMode,
+      preferredSampleRate: sampleRateHz,
+    );
+    notifyListeners();
+  }
+
+  Future<void> setCrystalClearEnabled(bool enabled) async {
+    _crystalClearEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyCrystalClearEnabled, enabled);
+    await applyCrystalClearAudio();
+  }
+
+  Future<void> setCrystalClearPreset(CrystalClearPreset preset) async {
+    _crystalClearPreset = preset;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyCrystalClearPreset, preset.name);
+    await applyCrystalClearAudio();
+  }
+
+  Future<void> setCrystalClearLevel(double level) async {
+    _crystalClearLevel = level.clamp(0.0, 1.0);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_keyCrystalClearLevel, _crystalClearLevel);
+    await applyCrystalClearAudio();
+  }
+
+  Future<void> setCrystalClearDeMud(bool enabled) async {
+    _crystalClearDeMud = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyCrystalClearDeMud, enabled);
+    await applyCrystalClearAudio();
+  }
+
+  Future<void> applyCrystalClearAudio({int? audioSessionId}) async {
+    if (audioSessionId != null && audioSessionId > 0) {
+      _lastAudioSessionId = audioSessionId;
+    }
+    final activeEffect = _crystalClearEnabled && !_losslessDirectMode;
+    _crystalClearStatus = await CrystalClearAudioService.instance.applyConfig(
+      enabled: activeEffect,
+      preset: _crystalClearPreset,
+      clarityLevel: _crystalClearLevel,
+      deMudEnabled: _crystalClearDeMud,
+      audioSessionId: _lastAudioSessionId,
+    );
+    notifyListeners();
+  }
+}
+
+class DwaniAuthProvider extends ChangeNotifier {
+  static const _keyCookie = 'dwani_ytm_cookie';
+  static const _keyAccount = 'dwani_ytm_account';
+  static const MethodChannel _cookieChannel =
+      MethodChannel('com.music.dwani.dwani_music/ytm_cookies');
+
+  String? _cookie;
+  YtmAccountInfo? _account;
+  bool _isLoading = false;
+  String? _error;
+
+  List<SongItem> _ytmLikedSongs = [];
+  List<HomeCardItem> _ytmPlaylists = [];
+  List<HomeCardItem> _ytmArtists = [];
+
+  bool get isSignedIn =>
+      _cookie != null && YtMusicService.extractSapisid(_cookie) != null;
+  YtmAccountInfo? get account => _account;
+  bool get isLoading => _isLoading;
+  String? get error => _error;
+  List<SongItem> get ytmLikedSongs => List.unmodifiable(_ytmLikedSongs);
+  List<HomeCardItem> get ytmPlaylists => List.unmodifiable(_ytmPlaylists);
+  List<HomeCardItem> get ytmArtists => List.unmodifiable(_ytmArtists);
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    _cookie = prefs.getString(_keyCookie);
+    YtMusicService.instance.setAuthCookie(_cookie);
+
+    final rawAcc = prefs.getString(_keyAccount);
+    if (rawAcc != null && rawAcc.isNotEmpty) {
+      try {
+        _account = YtmAccountInfo.fromJson(
+          jsonDecode(rawAcc) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+
+  Future<bool> signInWithCookie(
+    String rawCookie, {
+    String countryCode = 'IN',
+  }) async {
+    final cookie = rawCookie.trim();
+    if (YtMusicService.extractSapisid(cookie) == null) {
+      _error = 'Sign-in cookie missing SAPISID. Please complete Google login.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _error = null;
+    notifyListeners();
+
+    YtMusicService.instance.setAuthCookie(cookie);
+    try {
+      final info = await YtMusicService.instance.fetchAccountInfo();
+      if (info == null) {
+        YtMusicService.instance.setAuthCookie(_cookie);
+        _isLoading = false;
+        _error = 'Could not verify YouTube Music account.';
+        notifyListeners();
+        return false;
+      }
+
+      _cookie = cookie;
+      _account = info;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyCookie, cookie);
+      await prefs.setString(_keyAccount, jsonEncode(info.toJson()));
+
+      await refreshYtmLibrary(countryCode: countryCode);
+      _isLoading = false;
+      notifyListeners();
+      return true;
+    } catch (_) {
+      YtMusicService.instance.setAuthCookie(_cookie);
+      _isLoading = false;
+      _error = 'Failed to connect to YouTube Music account.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> refreshYtmLibrary({String countryCode = 'IN'}) async {
+    if (!isSignedIn) return;
+    _isLoading = true;
+    notifyListeners();
+    try {
+      final results = await Future.wait([
+        YtMusicService.instance
+            .getYtmLikedSongs(countryCode: countryCode)
+            .catchError((_) => <SongItem>[]),
+        YtMusicService.instance
+            .getYtmLibraryPlaylists(countryCode: countryCode)
+            .catchError((_) => <HomeCardItem>[]),
+        YtMusicService.instance
+            .getYtmSubscribedArtists(countryCode: countryCode)
+            .catchError((_) => <HomeCardItem>[]),
+      ]);
+      _ytmLikedSongs = results[0] as List<SongItem>;
+      _ytmPlaylists = results[1] as List<HomeCardItem>;
+      _ytmArtists = results[2] as List<HomeCardItem>;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> signOut() async {
+    _cookie = null;
+    _account = null;
+    _error = null;
+    _ytmLikedSongs = [];
+    _ytmPlaylists = [];
+    _ytmArtists = [];
+    YtMusicService.instance.setAuthCookie(null);
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyCookie);
+    await prefs.remove(_keyAccount);
+
+    try {
+      await _cookieChannel.invokeMethod<bool>('clearCookies');
+    } catch (_) {}
+  }
+}
+
+class DwaniLibraryProvider extends ChangeNotifier {
+  static const _keyLiked = 'dwani_liked_songs';
+  static const _keyHistory = 'dwani_history';
+  static const _keyPlayCounts = 'dwani_play_counts';
+  static const _keyPlaylists = 'dwani_local_playlists';
+  static const _keySavedCollections = 'dwani_saved_collections';
+  static const _keyFollowedArtists = 'dwani_followed_artists';
+  static const _keySearchHistory = 'dwani_search_history';
+
+  List<SongItem> _likedSongs = [];
+  List<SongItem> _history = [];
+  Map<String, int> _playCounts = {};
+  List<LocalPlaylist> _playlists = [];
+  List<HomeCardItem> _savedCollections = [];
+  List<HomeCardItem> _followedArtists = [];
+  List<String> _searchHistory = [];
+
+  List<SongItem> get likedSongs => List.unmodifiable(_likedSongs);
+  List<SongItem> get history => List.unmodifiable(_history);
+  Map<String, int> get playCounts => Map.unmodifiable(_playCounts);
+  List<LocalPlaylist> get playlists => List.unmodifiable(_playlists);
+  List<HomeCardItem> get savedCollections => List.unmodifiable(_savedCollections);
+  List<HomeCardItem> get followedArtists => List.unmodifiable(_followedArtists);
+  List<String> get searchHistory => List.unmodifiable(_searchHistory);
+
+  List<SongItem> get replayMix {
+    final map = <String, SongItem>{};
+    for (final s in [..._history, ..._likedSongs]) {
+      map[s.videoId] = s;
+    }
+    final list = map.values.toList();
+    list.sort((a, b) => (_playCounts[b.videoId] ?? 0).compareTo(_playCounts[a.videoId] ?? 0));
+    return list.take(25).toList();
+  }
+
+  int get totalPlays => _playCounts.values.fold(0, (sum, v) => sum + v);
+
+  bool isLiked(String videoId) => _likedSongs.any((s) => s.videoId == videoId);
+
+  bool isCollectionSaved(String browseId) =>
+      _savedCollections.any((c) => c.browseId == browseId);
+
+  bool isArtistFollowed(String browseId) =>
+      _followedArtists.any((a) => a.browseId == browseId);
+
+  List<DownloadedSong> get downloadedEntries => DownloadService.instance.entries;
+  List<SongItem> get downloadedSongs => DownloadService.instance.songs;
+  int get totalDownloadBytes => DownloadService.instance.totalBytes;
+  bool isDownloaded(String videoId) =>
+      DownloadService.instance.isDownloaded(videoId);
+  bool isDownloading(String videoId) =>
+      DownloadService.instance.isDownloading(videoId);
+  double? downloadProgress(String videoId) =>
+      DownloadService.instance.progressOf(videoId);
+  DownloadedSong? downloadedEntry(String videoId) =>
+      DownloadService.instance.getEntry(videoId);
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    _likedSongs = _decodeList(prefs.getString(_keyLiked), SongItem.fromJson);
+    _history = _decodeList(prefs.getString(_keyHistory), SongItem.fromJson);
+    _playlists = _decodeList(prefs.getString(_keyPlaylists), LocalPlaylist.fromJson);
+    _savedCollections =
+        _decodeList(prefs.getString(_keySavedCollections), HomeCardItem.fromJson);
+    _followedArtists =
+        _decodeList(prefs.getString(_keyFollowedArtists), HomeCardItem.fromJson);
+    _searchHistory = prefs.getStringList(_keySearchHistory) ?? [];
+
+    final countsRaw = prefs.getString(_keyPlayCounts);
+    if (countsRaw != null) {
+      final decoded = jsonDecode(countsRaw) as Map<String, dynamic>;
+      _playCounts = decoded.map((k, v) => MapEntry(k, (v as num).toInt()));
+    }
+    await DownloadService.instance.load();
+    notifyListeners();
+  }
+
+  List<T> _decodeList<T>(String? raw, T Function(Map<String, dynamic>) fromJson) {
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list.map((e) => fromJson(e as Map<String, dynamic>)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _saveList<T>(String key, List<T> items, Map<String, dynamic> Function(T) toJson) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, jsonEncode(items.map(toJson).toList()));
+  }
+
+  Future<void> toggleLike(SongItem song) async {
+    final idx = _likedSongs.indexWhere((s) => s.videoId == song.videoId);
+    final nowLiked = idx < 0;
+    if (idx >= 0) {
+      _likedSongs.removeAt(idx);
+    } else {
+      _likedSongs.insert(0, song);
+    }
+    notifyListeners();
+    await _saveList(_keyLiked, _likedSongs, (s) => s.toJson());
+    if (YtMusicService.instance.isSignedIn &&
+        !JioSaavnService.isSaavnSongId(song.videoId)) {
+      unawaited(YtMusicService.instance.syncLikeToYtm(song.videoId, nowLiked));
+    }
+  }
+
+  Future<void> recordPlay(SongItem song) async {
+    _history.removeWhere((s) => s.videoId == song.videoId);
+    _history.insert(0, song);
+    if (_history.length > 100) {
+      _history = _history.take(100).toList();
+    }
+    _playCounts[song.videoId] = (_playCounts[song.videoId] ?? 0) + 1;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyHistory, jsonEncode(_history.map((s) => s.toJson()).toList()));
+    await prefs.setString(_keyPlayCounts, jsonEncode(_playCounts));
+  }
+
+  Future<void> clearHistory() async {
+    _history.clear();
+    _playCounts.clear();
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyHistory);
+    await prefs.remove(_keyPlayCounts);
+  }
+
+  Future<LocalPlaylist> createPlaylist(String name, {SongItem? initialSong}) async {
+    final playlist = LocalPlaylist(
+      id: 'pl_${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim(),
+      songs: initialSong != null ? [initialSong] : [],
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _playlists.insert(0, playlist);
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+    return playlist;
+  }
+
+  Future<void> deletePlaylist(String playlistId) async {
+    _playlists.removeWhere((p) => p.id == playlistId);
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+  }
+
+  Future<void> addSongToPlaylist(String playlistId, SongItem song) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0) return;
+    final pl = _playlists[idx];
+    if (pl.songs.any((s) => s.videoId == song.videoId)) return;
+    _playlists[idx] = pl.copyWith(songs: [...pl.songs, song]);
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+  }
+
+  Future<void> removeSongFromPlaylist(String playlistId, String videoId) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0) return;
+    final pl = _playlists[idx];
+    _playlists[idx] = pl.copyWith(
+      songs: pl.songs.where((s) => s.videoId != videoId).toList(),
+    );
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+  }
+
+  Future<void> toggleSaveCollection(HomeCardItem card) async {
+    if (card.browseId == null) return;
+    final idx = _savedCollections.indexWhere((c) => c.browseId == card.browseId);
+    if (idx >= 0) {
+      _savedCollections.removeAt(idx);
+    } else {
+      _savedCollections.insert(0, card);
+    }
+    notifyListeners();
+    await _saveList(_keySavedCollections, _savedCollections, (c) => c.toJson());
+  }
+
+  Future<void> toggleFollowArtist(HomeCardItem artist) async {
+    if (artist.browseId == null) return;
+    final idx = _followedArtists.indexWhere((a) => a.browseId == artist.browseId);
+    if (idx >= 0) {
+      _followedArtists.removeAt(idx);
+    } else {
+      _followedArtists.insert(0, artist);
+    }
+    notifyListeners();
+    await _saveList(_keyFollowedArtists, _followedArtists, (a) => a.toJson());
+  }
+
+  Future<void> addSearchQuery(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    _searchHistory.remove(trimmed);
+    _searchHistory.insert(0, trimmed);
+    if (_searchHistory.length > 20) {
+      _searchHistory = _searchHistory.take(20).toList();
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_keySearchHistory, _searchHistory);
+  }
+
+  Future<void> removeSearchQuery(String query) async {
+    _searchHistory.remove(query);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_keySearchHistory, _searchHistory);
+  }
+
+  Future<void> clearSearchHistory() async {
+    _searchHistory.clear();
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keySearchHistory);
+  }
+
+  Future<DownloadedSong> downloadSong(
+    SongItem song, {
+    AudioQualityTier quality = AudioQualityTier.lossless,
+  }) async {
+    var lastNotifiedProgress = -1.0;
+    var lastNotifiedMs = 0;
+    try {
+      final result = await DownloadService.instance.downloadSong(
+        song,
+        quality: quality,
+        onProgress: (p) {
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (lastNotifiedProgress < 0 ||
+              (p - lastNotifiedProgress).abs() >= 0.03 ||
+              nowMs - lastNotifiedMs >= 160 ||
+              p >= 1.0) {
+            lastNotifiedProgress = p;
+            lastNotifiedMs = nowMs;
+            notifyListeners();
+          }
+        },
+      );
+      notifyListeners();
+      return result;
+    } catch (_) {
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  Future<void> removeDownload(String videoId) async {
+    await DownloadService.instance.removeDownload(videoId);
+    notifyListeners();
+  }
+}
+
+class DwaniPlayerProvider extends ChangeNotifier {
+  final DwaniLibraryProvider library;
+  final DwaniSettingsProvider settings;
+
+  ja.AudioPlayer? _justPlayer;
+  AudioPlayer? _fallbackPlayer;
+  AudioSession? _audioSession;
+  final List<StreamSubscription<dynamic>> _playerSubs = [];
+  bool _playerInitialized = false;
+  int _completedGen = -1;
+  bool _handlingCompletion = false;
+  bool _pausedByAudioFocus = false;
+
+  final List<SongItem> _queue = [];
+  int _currentIndex = -1;
+
+  bool _isPlaying = false;
+  bool _isLoading = false;
+  bool _shuffle = false;
+  DwaniRepeatMode _repeatMode = DwaniRepeatMode.off;
+
+  Duration _position = Duration.zero;
+  Duration _bufferedPosition = Duration.zero;
+  Duration _duration = Duration.zero;
+  double _volume = 1.0;
+  String? _errorMessage;
+
+  LyricsResult? _lyrics;
+  bool _isLoadingLyrics = false;
+  LyricsProviderType? _trackLyricsProviderOverride;
+
+  Color _dominantColor = DwaniColors.seed;
+  Timer? _sleepTimer;
+  Duration? _sleepRemaining;
+  Timer? _sleepTicker;
+
+  LosslessAudioSpecs? _currentAudioSpecs;
+  final Map<String, LocalLosslessTrack> _localTracks = {};
+
+  int _loadGeneration = 0;
+  int _trackMetadataGen = 0;
+  bool _inStreamSetup = false;
+  int _recoveryAttempts = 0;
+  final Set<String> _failedClientsForTrack = {};
+  static const int _maxRecoveryAttempts = 4;
+  AudioStreamInfo? _activeStreamInfo;
+  final Set<String> _prewarmingVideoIds = {};
+  bool _disposed = false;
+  final StreamController<SongItem?> _shakeSkipController =
+      StreamController<SongItem?>.broadcast();
+
+  @visibleForTesting
+  Future<AudioStreamInfo> Function(
+    String videoId, {
+    required AudioQualityTier quality,
+    required bool forceRefresh,
+    required Set<String> excludeClients,
+  })? debugStreamResolver;
+
+  Stream<SongItem?> get onShakeSkipped => _shakeSkipController.stream;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
+  @visibleForTesting
+  void debugSetQueue(List<SongItem> songs, {int currentIndex = 0}) {
+    _queue
+      ..clear()
+      ..addAll(songs);
+    _currentIndex = songs.isEmpty ? -1 : currentIndex.clamp(0, songs.length - 1);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void debugSetLyrics(LyricsResult? lyrics, {Duration? position}) {
+    _lyrics = lyrics;
+    _isLoadingLyrics = false;
+    if (position != null) {
+      _position = position;
+    }
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void debugSimulateFallbackComplete({bool? isLoading}) {
+    if (isLoading != null) {
+      _isLoading = isLoading;
+    }
+    _onFallbackCompleteEvent();
+  }
+
+  static bool get _useJustAudio =>
+      kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
+
+  DwaniPlayerProvider({
+    required this.library,
+    required this.settings,
+  }) {
+    ShakeToSkipService.instance.onShakeTriggered = _handleShakeTriggered;
+    settings.addListener(_onExternalDepsChanged);
+    library.addListener(_onExternalDepsChanged);
+    final hw = HomeWidgetService.instance;
+    hw.onPlayPauseRequested = togglePlayPause;
+    hw.onSkipNextRequested = skipNext;
+    hw.onSkipPreviousRequested = skipPrevious;
+    hw.onToggleLikeRequested = _handleWidgetToggleLike;
+    unawaited(_syncHomeWidget(force: true));
+  }
+
+  void _onExternalDepsChanged() {
+    if (_disposed) return;
+    unawaited(_syncHomeWidget());
+  }
+
+  Future<void> _handleWidgetToggleLike() async {
+    if (_disposed) return;
+    final song = currentSong;
+    if (song == null) return;
+    await library.toggleLike(song);
+    unawaited(_syncHomeWidget(force: true));
+  }
+
+  Future<void> _syncHomeWidget({bool force = false}) async {
+    if (_disposed) return;
+    final song = currentSong;
+    await HomeWidgetService.instance.syncNowPlaying(
+      song: song,
+      isPlaying: _isPlaying,
+      isLiked: song != null && library.isLiked(song.videoId),
+      position: _position,
+      duration: _duration,
+      themeMode: settings.themeMode,
+      force: force,
+    );
+  }
+
+  Future<void> _handleShakeTriggered() async {
+    if (_disposed || !settings.shakeToSkipEnabled) return;
+    if (currentSong == null || _isLoading || !hasNext) return;
+    try {
+      unawaited(HapticFeedback.mediumImpact());
+    } catch (_) {}
+    unawaited(skipNext());
+    if (!_disposed) {
+      _shakeSkipController.add(currentSong);
+    }
+  }
+
+  List<SongItem> get queue => List.unmodifiable(_queue);
+  int get currentIndex => _currentIndex;
+  SongItem? get currentSong =>
+      (_currentIndex >= 0 && _currentIndex < _queue.length)
+          ? _queue[_currentIndex]
+          : null;
+
+  bool get isPlaying => _isPlaying;
+  bool get isLoading => _isLoading;
+  bool get shuffle => _shuffle;
+  DwaniRepeatMode get repeatMode => _repeatMode;
+  Duration get position => _position;
+  Duration get duration => _duration;
+  double get volume => _volume;
+  String? get errorMessage => _errorMessage;
+  LyricsResult? get lyrics => _lyrics;
+  bool get isLoadingLyrics => _isLoadingLyrics;
+  LyricsProviderType get activeLyricsProvider =>
+      _trackLyricsProviderOverride ?? settings.lyricsProvider;
+  Color get dominantColor => _dominantColor;
+  Duration? get sleepRemaining => _sleepRemaining;
+  LosslessAudioSpecs? get currentAudioSpecs => _currentAudioSpecs;
+  int? get androidAudioSessionId =>
+      _justPlayer?.androidAudioSessionId ??
+      DwaniAudioHandler.instance?.player.androidAudioSessionId;
+  bool get hasNext =>
+      _queue.isNotEmpty &&
+      (_currentIndex < _queue.length - 1 || _repeatMode == DwaniRepeatMode.all || _shuffle);
+  bool get hasPrevious => _queue.isNotEmpty && _currentIndex > 0;
+
+  void _syncQueueToHandler() {
+    DwaniAudioHandler.instance?.updateQueueItems(_queue);
+  }
+
+  void _syncBackgroundNotification() {
+    unawaited(
+      BackgroundPlaybackService.instance.syncNowPlaying(
+        song: currentSong,
+        isPlaying: _isPlaying,
+        hasNext: hasNext,
+        hasPrevious: _queue.isNotEmpty,
+      ),
+    );
+    unawaited(_syncHomeWidget());
+
+    final handler = DwaniAudioHandler.instance;
+    if (handler == null) return;
+
+    final procState = _isLoading
+        ? AudioProcessingState.loading
+        : switch (_justPlayer?.processingState) {
+            ja.ProcessingState.idle => AudioProcessingState.idle,
+            ja.ProcessingState.loading => AudioProcessingState.loading,
+            ja.ProcessingState.buffering => AudioProcessingState.buffering,
+            ja.ProcessingState.ready => AudioProcessingState.ready,
+            ja.ProcessingState.completed => AudioProcessingState.completed,
+            null => AudioProcessingState.idle,
+          };
+
+    handler.broadcastPlaybackState(
+      playing: _isPlaying,
+      processingState: procState,
+      position: _position,
+      bufferedPosition: _bufferedPosition,
+      queueIndex: _currentIndex >= 0 ? _currentIndex : null,
+      hasNext: hasNext,
+      hasPrevious: _queue.isNotEmpty,
+    );
+  }
+
+  Future<void> _initAudioSession() async {
+    if (!_useJustAudio || kIsWeb) return;
+    try {
+      final session = await AudioSession.instance;
+      _audioSession = session;
+      await session.configure(const AudioSessionConfiguration.music());
+      _playerSubs.add(
+        session.becomingNoisyEventStream.listen((_) {
+          if (_disposed) return;
+          if (_isPlaying) {
+            unawaited(_pauseInternal());
+          }
+        }),
+      );
+      _playerSubs.add(
+        session.interruptionEventStream.listen((event) {
+          if (_disposed) return;
+          if (event.begin) {
+            switch (event.type) {
+              case AudioInterruptionType.duck:
+                unawaited(_justPlayer?.setVolume(0.3));
+              case AudioInterruptionType.pause:
+              case AudioInterruptionType.unknown:
+                if (_isPlaying) {
+                  _pausedByAudioFocus = true;
+                  unawaited(_pauseInternal());
+                }
+            }
+          } else {
+            switch (event.type) {
+              case AudioInterruptionType.duck:
+                unawaited(_justPlayer?.setVolume(_volume));
+              case AudioInterruptionType.pause:
+                if (_pausedByAudioFocus) {
+                  _pausedByAudioFocus = false;
+                  unawaited(_resumeInternal());
+                }
+              case AudioInterruptionType.unknown:
+                break;
+            }
+          }
+        }),
+      );
+    } catch (_) {
+      // Ignore in widget/unit test environments without platform AudioSession.
+    }
+  }
+
+  Future<void> _pauseInternal() async {
+    if (!_isPlaying) return;
+    if (_useJustAudio) {
+      await _justPlayer?.pause();
+    } else {
+      await _fallbackPlayer?.pause();
+    }
+    _syncBackgroundNotification();
+  }
+
+  Future<void> _resumeInternal() async {
+    if (_isPlaying || currentSong == null) return;
+    if (_useJustAudio) {
+      unawaited(_audioSession?.setActive(true));
+      final player = _justPlayer;
+      if (player == null) {
+        await _startCurrentTrack();
+        return;
+      }
+      if (player.processingState == ja.ProcessingState.completed) {
+        await player.seek(Duration.zero);
+      }
+      unawaited(player.play());
+    } else {
+      await _fallbackPlayer?.resume();
+    }
+    _syncBackgroundNotification();
+  }
+
+  Future<void> pauseIfPlaying() async {
+    _pausedByAudioFocus = false;
+    await _pauseInternal();
+  }
+
+  Future<void> stopPlayback() async {
+    _pausedByAudioFocus = false;
+    _isLoading = false;
+    _isPlaying = false;
+    _position = Duration.zero;
+    if (_useJustAudio) {
+      await _justPlayer?.stop();
+    } else {
+      await _fallbackPlayer?.stop();
+    }
+    notifyListeners();
+    _syncBackgroundNotification();
+  }
+
+  Future<void> _ensurePlayerInitialized() async {
+    if (_playerInitialized) return;
+    _playerInitialized = true;
+
+    final bg = BackgroundPlaybackService.instance;
+    bg.onPlayRequested = () async {
+      if (!_isPlaying) await togglePlayPause();
+    };
+    bg.onPauseRequested = () async {
+      if (_isPlaying) await togglePlayPause();
+    };
+    bg.onTogglePlayPauseRequested = togglePlayPause;
+    bg.onSkipNextRequested = skipNext;
+    bg.onSkipPreviousRequested = skipPrevious;
+    bg.onStopRequested = stopPlayback;
+
+    if (_useJustAudio) {
+      await _initAudioSession();
+      final handler = DwaniAudioHandler.instance;
+      if (handler != null) {
+        handler.isBackgroundPlayEnabled = () => settings.backgroundPlayEnabled;
+        handler.onPlayRequested = () async {
+          if (!_isPlaying) await togglePlayPause();
+        };
+        handler.onPauseRequested = () async {
+          if (_isPlaying) await togglePlayPause();
+        };
+        handler.onSkipNextRequested = skipNext;
+        handler.onSkipPreviousRequested = skipPrevious;
+        handler.onSkipToQueueItemRequested = (index) async {
+          if (index >= 0 && index < _queue.length) {
+            _currentIndex = index;
+            await _startCurrentTrack();
+          }
+        };
+        handler.onSeekRequested = seekTo;
+        handler.onStopRequested = stopPlayback;
+      }
+
+      final player = handler?.player ??
+          ja.AudioPlayer(
+            audioLoadConfiguration: const ja.AudioLoadConfiguration(
+              androidLoadControl: ja.AndroidLoadControl(
+                minBufferDuration: Duration(seconds: 45),
+                maxBufferDuration: Duration(seconds: 90),
+                bufferForPlaybackDuration: Duration(milliseconds: 400),
+                bufferForPlaybackAfterRebufferDuration:
+                    Duration(milliseconds: 1200),
+                prioritizeTimeOverSizeThresholds: true,
+                backBufferDuration: Duration(seconds: 15),
+              ),
+              darwinLoadControl: ja.DarwinLoadControl(
+                automaticallyWaitsToMinimizeStalling: false,
+                preferredForwardBufferDuration: Duration(seconds: 30),
+              ),
+            ),
+          );
+      _justPlayer = player;
+      unawaited(player.setSkipSilenceEnabled(false));
+      if (_volume != 1.0) {
+        unawaited(player.setVolume(_volume));
+      }
+
+      final initialSession = player.androidAudioSessionId;
+      if (initialSession != null && initialSession > 0) {
+        unawaited(settings.applyCrystalClearAudio(audioSessionId: initialSession));
+        unawaited(AudioVisualizerService.instance.updateSessionId(initialSession));
+      }
+      _playerSubs.add(
+        player.androidAudioSessionIdStream.listen((sessionId) {
+          if (sessionId != null && sessionId > 0) {
+            unawaited(settings.applyCrystalClearAudio(audioSessionId: sessionId));
+            unawaited(AudioVisualizerService.instance.updateSessionId(sessionId));
+          }
+        }),
+      );
+
+      _playerSubs.add(
+        player.playerStateStream.listen((state) {
+          _isPlaying = state.playing;
+          if (state.processingState == ja.ProcessingState.completed &&
+              _completedGen != _loadGeneration &&
+              !_isLoading) {
+            _completedGen = _loadGeneration;
+            unawaited(_handleTrackComplete());
+          }
+          notifyListeners();
+          _syncBackgroundNotification();
+        }),
+      );
+
+      _playerSubs.add(
+        player.positionStream.listen((pos) {
+          _position = pos;
+          notifyListeners();
+          unawaited(_syncHomeWidget());
+        }),
+      );
+
+      _playerSubs.add(
+        player.bufferedPositionStream.listen((buf) {
+          _bufferedPosition = buf;
+        }),
+      );
+
+      _playerSubs.add(
+        player.durationStream.listen((dur) {
+          if (dur != null && dur > Duration.zero) {
+            _duration = dur;
+            final song = currentSong;
+            if (song != null) {
+              DwaniAudioHandler.instance?.updateNowPlaying(song, duration: dur);
+            }
+            notifyListeners();
+            unawaited(_syncHomeWidget());
+          }
+        }),
+      );
+
+      _playerSubs.add(
+        player.playbackEventStream.listen(
+          (_) {},
+          onError: (Object e, StackTrace st) {
+            _onStreamPlaybackFailure(currentSong, _loadGeneration);
+          },
+        ),
+      );
+    } else {
+      final player = AudioPlayer();
+      _fallbackPlayer = player;
+      if (_volume != 1.0) {
+        unawaited(player.setVolume(_volume));
+      }
+
+      _playerSubs.add(
+        player.onPlayerStateChanged.listen(
+          (state) {
+            if (_disposed) return;
+            _isPlaying = state == PlayerState.playing;
+            notifyListeners();
+            _syncBackgroundNotification();
+          },
+          onError: (Object _, StackTrace _) {},
+        ),
+      );
+
+      _playerSubs.add(
+        player.onPositionChanged.listen(
+          (pos) {
+            if (_disposed) return;
+            _position = pos;
+            notifyListeners();
+          },
+          onError: (Object _, StackTrace _) {},
+        ),
+      );
+
+      _playerSubs.add(
+        player.onDurationChanged.listen(
+          (dur) {
+            if (_disposed) return;
+            if (dur > Duration.zero) {
+              _duration = dur;
+              notifyListeners();
+            }
+          },
+          onError: (Object _, StackTrace _) {},
+        ),
+      );
+
+      _playerSubs.add(
+        player.onPlayerComplete.listen(
+          (_) => _onFallbackCompleteEvent(),
+          onError: (Object _, StackTrace _) {
+            _onStreamPlaybackFailure(currentSong, _loadGeneration);
+          },
+        ),
+      );
+    }
+  }
+
+  void _onFallbackCompleteEvent() {
+    if (_disposed || _isLoading || _completedGen == _loadGeneration) {
+      return;
+    }
+    _completedGen = _loadGeneration;
+    unawaited(_handleTrackComplete());
+  }
+
+  Future<void> _handleTrackComplete() async {
+    if (_disposed || _handlingCompletion) return;
+    _handlingCompletion = true;
+    try {
+      if (_repeatMode == DwaniRepeatMode.one) {
+        if (_useJustAudio) {
+          await _justPlayer?.seek(Duration.zero);
+          if (!_disposed) {
+            _completedGen = -1;
+          }
+          if (_justPlayer != null) {
+            unawaited(_justPlayer!.play());
+          }
+        } else {
+          await _startCurrentTrack();
+        }
+        return;
+      }
+      if (hasNext) {
+        await skipNext();
+      } else {
+        _isPlaying = false;
+        _position = Duration.zero;
+        notifyListeners();
+        _syncBackgroundNotification();
+      }
+    } finally {
+      _handlingCompletion = false;
+    }
+  }
+
+  Future<void> playSong(
+    SongItem song, {
+    List<SongItem>? newQueue,
+    int? index,
+    bool autoFetchRadio = true,
+  }) async {
+    if (newQueue != null && newQueue.isNotEmpty) {
+      _queue
+        ..clear()
+        ..addAll(newQueue);
+      _currentIndex = index ??
+          _queue.indexWhere((s) => s.videoId == song.videoId).clamp(0, _queue.length - 1);
+    } else {
+      final existingIdx = _queue.indexWhere((s) => s.videoId == song.videoId);
+      if (existingIdx >= 0) {
+        _currentIndex = existingIdx;
+      } else {
+        _queue
+          ..clear()
+          ..add(song);
+        _currentIndex = 0;
+        if (autoFetchRadio) {
+          _appendRadioTracks(song.videoId);
+        }
+      }
+    }
+
+    _syncQueueToHandler();
+    await _startCurrentTrack();
+  }
+
+  Future<void> playCollection(
+    List<SongItem> songs, {
+    int startIndex = 0,
+    bool shuffled = false,
+  }) async {
+    if (songs.isEmpty) return;
+    final list = List<SongItem>.from(songs);
+    if (shuffled) {
+      _shuffle = true;
+      list.shuffle(Random());
+      _currentIndex = 0;
+    } else {
+      _currentIndex = startIndex.clamp(0, list.length - 1);
+    }
+    _queue
+      ..clear()
+      ..addAll(list);
+    _syncQueueToHandler();
+    await _startCurrentTrack();
+  }
+
+  Future<void> startRadio(SongItem song) async {
+    _queue
+      ..clear()
+      ..add(song);
+    _currentIndex = 0;
+    _syncQueueToHandler();
+    await _startCurrentTrack();
+    await _appendRadioTracks(song.videoId);
+  }
+
+  Future<void> _appendRadioTracks(String videoId) async {
+    try {
+      final List<SongItem> tracks;
+      if (JioSaavnService.isSaavnSongId(videoId)) {
+        final song = _queue.where((s) => s.videoId == videoId).firstOrNull;
+        if (song == null) return;
+        tracks = await JioSaavnService.instance.getRelatedTracks(song);
+      } else {
+        tracks = await YtMusicService.instance.getRadioQueue(
+          videoId,
+          countryCode: settings.countryCode,
+        );
+      }
+      if (_disposed) return;
+      final existingIds = _queue.map((s) => s.videoId).toSet();
+      final fresh = tracks.where((t) => !existingIds.contains(t.videoId)).toList();
+      if (fresh.isNotEmpty) {
+        _queue.addAll(fresh);
+        notifyListeners();
+        _syncQueueToHandler();
+        _syncBackgroundNotification();
+        unawaited(_prewarmNextTrack(_trackMetadataGen));
+      }
+    } catch (_) {}
+  }
+
+  bool _canRecoverTrack(SongItem? song) {
+    if (song == null || _localTracks[song.videoId] != null) return false;
+    if (_recoveryAttempts >= _maxRecoveryAttempts) return false;
+    final failedInfo = _activeStreamInfo;
+    if (failedInfo == null) return false;
+    if (!failedInfo.fromCache &&
+        failedInfo.clientTag != null &&
+        _failedClientsForTrack.contains(failedInfo.clientTag)) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _triggerStreamRecovery(SongItem song, int gen) async {
+    if (_disposed || gen != _loadGeneration || !_canRecoverTrack(song)) return;
+    _recoveryAttempts++;
+    final failedInfo = _activeStreamInfo;
+    if (JioSaavnService.isSaavnSongId(song.videoId)) {
+      JioSaavnService.instance.invalidateStreamCache(song.videoId);
+    } else {
+      YtMusicService.instance.invalidateStreamCache(song.videoId);
+    }
+    if (failedInfo != null &&
+        !failedInfo.fromCache &&
+        failedInfo.clientTag != null) {
+      _failedClientsForTrack.add(failedInfo.clientTag!);
+    }
+    await _startCurrentTrack(
+      isRecovery: true,
+      excludeClients: Set<String>.unmodifiable(_failedClientsForTrack),
+    );
+  }
+
+  void _onStreamPlaybackFailure(SongItem? song, int gen) {
+    if (_disposed || gen != _loadGeneration || _inStreamSetup) return;
+    if (song != null && _canRecoverTrack(song)) {
+      unawaited(_triggerStreamRecovery(song, gen));
+      return;
+    }
+    _isLoading = false;
+    _isPlaying = false;
+    final title = song?.title ?? 'track';
+    _errorMessage = 'Unable to stream "$title". Tap retry or skip.';
+    notifyListeners();
+    _syncBackgroundNotification();
+  }
+
+  Future<void> _startCurrentTrack({
+    bool isRecovery = false,
+    Set<String> excludeClients = const {},
+  }) async {
+    final song = currentSong;
+    if (song == null) return;
+
+    final gen = ++_loadGeneration;
+    final metaGen = isRecovery ? null : ++_trackMetadataGen;
+    if (!isRecovery) {
+      _recoveryAttempts = 0;
+      _failedClientsForTrack.clear();
+    }
+    _activeStreamInfo = null;
+    _inStreamSetup = true;
+    _completedGen = -1;
+    _pausedByAudioFocus = false;
+    _isLoading = true;
+    _errorMessage = null;
+    _position = Duration.zero;
+    _bufferedPosition = Duration.zero;
+    _duration = Duration(seconds: song.durationSeconds ?? 0);
+    if (!isRecovery) {
+      _trackLyricsProviderOverride = null;
+      _lyrics = null;
+      _isLoadingLyrics = true;
+    }
+    notifyListeners();
+
+    if (!isRecovery) {
+      if (settings.backgroundPlayEnabled) {
+        unawaited(
+          BackgroundPlaybackService.instance.requestNotificationPermission(),
+        );
+      }
+
+      DwaniAudioHandler.instance?.updateNowPlaying(
+        song,
+        duration: _duration > Duration.zero ? _duration : null,
+      );
+      _syncBackgroundNotification();
+
+      unawaited(_loadLyrics(song, metaGen!));
+      unawaited(_extractDominantColor(song, metaGen));
+      unawaited(_precacheTrackArtwork(song, metaGen));
+      unawaited(library.recordPlay(song));
+    }
+
+    try {
+      await _ensurePlayerInitialized();
+      if (_disposed || gen != _loadGeneration) return;
+      if (_useJustAudio) {
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+          WindowsAudioProxy.instance.invalidateAll();
+        }
+        await _justPlayer?.stop();
+      } else {
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+          WindowsAudioProxy.instance.invalidateAll();
+        }
+        await _fallbackPlayer?.stop();
+      }
+      if (_disposed || gen != _loadGeneration) return;
+
+      final localTrack = _localTracks[song.videoId];
+      if (localTrack != null) {
+        _currentAudioSpecs = LosslessAudioSpecs(
+          codecLabel: localTrack.specs.codecLabel,
+          bitrateKbps: localTrack.specs.bitrateKbps,
+          sampleRateHz: localTrack.specs.sampleRateHz,
+          bitDepth: localTrack.specs.bitDepth,
+          channels: localTrack.specs.channels,
+          isLossless: localTrack.specs.isLossless,
+          isHiRes: localTrack.specs.isHiRes,
+          bitPerfectActive: settings.losslessDirectMode,
+          sourceLabel: localTrack.specs.sourceLabel,
+        );
+        unawaited(
+          settings.applyLosslessDirectMode(
+            sampleRateHz: localTrack.specs.sampleRateHz,
+          ),
+        );
+        if (_useJustAudio) {
+          unawaited(_audioSession?.setActive(true));
+          await _justPlayer!.setAudioSource(
+            ja.AudioSource.uri(Uri.parse(localTrack.uri)),
+          );
+          if (_disposed || gen != _loadGeneration) return;
+          _inStreamSetup = false;
+          _isLoading = false;
+          notifyListeners();
+          _syncBackgroundNotification();
+          unawaited(
+            _justPlayer!.play().catchError((Object _) {
+              if (_disposed || gen != _loadGeneration) return;
+              _isLoading = false;
+              _isPlaying = false;
+              _errorMessage = 'Unable to play "${song.title}".';
+              notifyListeners();
+              _syncBackgroundNotification();
+            }),
+          );
+        } else {
+          final parsed = Uri.tryParse(localTrack.uri);
+          final filePath =
+              (parsed != null && parsed.scheme == 'file')
+                  ? parsed.toFilePath()
+                  : localTrack.uri;
+          await _fallbackPlayer!.setSource(DeviceFileSource(filePath));
+          if (_disposed || gen != _loadGeneration) return;
+          await _fallbackPlayer!.resume();
+          if (_disposed || gen != _loadGeneration) return;
+          _inStreamSetup = false;
+          _isLoading = false;
+          notifyListeners();
+        }
+        return;
+      }
+
+      final offlinePath = DownloadService.instance.getLocalFilePath(song.videoId);
+      final offlineEntry = DownloadService.instance.getEntry(song.videoId);
+      if (offlinePath != null && offlineEntry != null) {
+        _currentAudioSpecs = LosslessAudioService.buildStreamSpecs(
+          mimeType: offlineEntry.mimeType,
+          codec: offlineEntry.codec,
+          bitrateBps: offlineEntry.bitrateBps,
+          sampleRateHz: offlineEntry.sampleRateHz,
+          channels: offlineEntry.channels,
+          bitPerfectActive: settings.losslessDirectMode,
+        );
+        unawaited(
+          settings.applyLosslessDirectMode(
+            sampleRateHz: offlineEntry.sampleRateHz,
+          ),
+        );
+        if (_useJustAudio) {
+          unawaited(_audioSession?.setActive(true));
+          await _justPlayer!.setAudioSource(ja.AudioSource.file(offlinePath));
+          if (_disposed || gen != _loadGeneration) return;
+          _inStreamSetup = false;
+          _isLoading = false;
+          notifyListeners();
+          _syncBackgroundNotification();
+          unawaited(
+            _justPlayer!.play().catchError((Object _) {
+              if (_disposed || gen != _loadGeneration) return;
+              _isLoading = false;
+              _isPlaying = false;
+              _errorMessage = 'Unable to play downloaded "${song.title}".';
+              notifyListeners();
+              _syncBackgroundNotification();
+            }),
+          );
+        } else {
+          await _fallbackPlayer!.setSource(DeviceFileSource(offlinePath));
+          if (_disposed || gen != _loadGeneration) return;
+          await _fallbackPlayer!.resume();
+          if (_disposed || gen != _loadGeneration) return;
+          _inStreamSetup = false;
+          _isLoading = false;
+          notifyListeners();
+        }
+        return;
+      }
+
+      final resolver = debugStreamResolver ??
+          (
+            String vid, {
+            required AudioQualityTier quality,
+            required bool forceRefresh,
+            required Set<String> excludeClients,
+          }) async {
+            if (JioSaavnService.isSaavnSongId(vid)) {
+              try {
+                return await JioSaavnService.instance.getAudioStreamInfo(
+                  vid,
+                  quality: quality,
+                  forceRefresh: forceRefresh,
+                );
+              } catch (_) {
+                // Fallback to YouTube Music if JioSaavn stream is unavailable
+                final query = '${song.title} ${song.artistText}'.trim();
+                final ytResults = await YtMusicService.instance.search(
+                  query,
+                  filter: SearchFilter.songs,
+                  countryCode: settings.countryCode,
+                );
+                if (ytResults.songs.isNotEmpty) {
+                  return YtMusicService.instance.getAudioStreamInfo(
+                    ytResults.songs.first.videoId,
+                    quality: quality,
+                    forceRefresh: forceRefresh,
+                    excludeClients: excludeClients,
+                  );
+                }
+                rethrow;
+              }
+            }
+            if (excludeClients.length >= 2 &&
+                !excludeClients.contains('JIOSAAVN_FALLBACK')) {
+              final saavnFallback = await _resolveJioSaavnFallbackStream(
+                song,
+                quality: quality,
+              );
+              if (saavnFallback != null) return saavnFallback;
+            }
+            try {
+              return await YtMusicService.instance.getAudioStreamInfo(
+                vid,
+                quality: quality,
+                forceRefresh: forceRefresh,
+                excludeClients: excludeClients,
+              );
+            } catch (_) {
+              if (!excludeClients.contains('JIOSAAVN_FALLBACK')) {
+                final saavnFallback = await _resolveJioSaavnFallbackStream(
+                  song,
+                  quality: quality,
+                );
+                if (saavnFallback != null) return saavnFallback;
+              }
+              rethrow;
+            }
+          };
+
+      final info = await resolver(
+        song.videoId,
+        quality: settings.audioQuality,
+        forceRefresh: isRecovery,
+        excludeClients: excludeClients,
+      );
+      if (_disposed || gen != _loadGeneration) return;
+      _activeStreamInfo = info;
+
+      _currentAudioSpecs = LosslessAudioService.buildStreamSpecs(
+        mimeType: info.mimeType,
+        codec: info.codec,
+        bitrateBps: info.bitrateBps,
+        sampleRateHz: info.sampleRateHz,
+        channels: info.channels,
+        bitPerfectActive: settings.losslessDirectMode,
+      );
+      unawaited(
+        settings.applyLosslessDirectMode(sampleRateHz: info.sampleRateHz),
+      );
+
+      if (_useJustAudio) {
+        unawaited(_audioSession?.setActive(true));
+        var sourceUrl = info.url;
+        var sourceHeaders = info.headers;
+        final shouldProxyAndroid = !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            info.headers.isNotEmpty &&
+            info.clientTag != 'JIOSAAVN' &&
+            info.clientTag != 'JIOSAAVN_FALLBACK' &&
+            WindowsAudioProxy.instance.shouldProxy(info);
+        if (shouldProxyAndroid) {
+          try {
+            sourceUrl = await WindowsAudioProxy.instance.registerStream(
+              info,
+              patchEdts: false,
+            );
+            sourceHeaders = const {};
+          } catch (_) {}
+        }
+        if (_disposed || gen != _loadGeneration) return;
+        await _justPlayer!.setAudioSource(
+          ja.AudioSource.uri(
+            Uri.parse(sourceUrl),
+            headers: sourceHeaders,
+          ),
+        );
+        if (_disposed || gen != _loadGeneration) return;
+        _inStreamSetup = false;
+        _isLoading = false;
+        notifyListeners();
+        _syncBackgroundNotification();
+        unawaited(
+          _justPlayer!.play().catchError((Object _) {
+            _onStreamPlaybackFailure(song, gen);
+          }),
+        );
+        unawaited(_prewarmNextTrack(_trackMetadataGen));
+      } else {
+        final useProxy = !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.windows &&
+            WindowsAudioProxy.instance.shouldProxy(info);
+        final sourceUrl = useProxy
+            ? await WindowsAudioProxy.instance.registerStream(info)
+            : info.url;
+        if (_disposed || gen != _loadGeneration) return;
+        await _fallbackPlayer!.setSource(
+          UrlSource(
+            sourceUrl,
+            mimeType: useProxy ? null : info.mimeType,
+          ),
+        );
+        if (_disposed || gen != _loadGeneration) return;
+        await _fallbackPlayer!.resume();
+        if (_disposed || gen != _loadGeneration) return;
+        _inStreamSetup = false;
+        _isLoading = false;
+        notifyListeners();
+        unawaited(_prewarmNextTrack(_trackMetadataGen));
+      }
+    } catch (e) {
+      if (_disposed || gen != _loadGeneration) return;
+      _inStreamSetup = false;
+      if (_canRecoverTrack(song)) {
+        await _triggerStreamRecovery(song, gen);
+        return;
+      }
+      _isLoading = false;
+      _isPlaying = false;
+      _errorMessage = 'Unable to stream "${song.title}". Tap retry or skip.';
+      notifyListeners();
+      _syncBackgroundNotification();
+    } finally {
+      if (gen == _loadGeneration) {
+        _inStreamSetup = false;
+      }
+    }
+  }
+
+  Future<AudioStreamInfo?> _resolveJioSaavnFallbackStream(
+    SongItem song, {
+    required AudioQualityTier quality,
+  }) async {
+    try {
+      final query = '${song.title} ${song.artistText}'.trim();
+      if (query.isEmpty) return null;
+      final results = await JioSaavnService.instance.searchSongs(
+        query,
+        limit: 5,
+      );
+      if (results.isEmpty) return null;
+
+      String norm(String s) => s
+          .toLowerCase()
+          .replaceAll(RegExp(r'\([^)]*\)'), ' ')
+          .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+
+      final targetTitle = norm(song.title);
+      final targetWords =
+          targetTitle.split(' ').where((w) => w.length >= 2).toSet();
+
+      SongItem? match;
+      for (final candidate in results) {
+        final candTitle = norm(candidate.title);
+        if (candTitle == targetTitle ||
+            (targetTitle.isNotEmpty &&
+                (candTitle.contains(targetTitle) ||
+                    targetTitle.contains(candTitle)))) {
+          match = candidate;
+          break;
+        }
+        if (targetWords.isNotEmpty) {
+          final candWords = candTitle.split(' ').toSet();
+          final overlap = targetWords.intersection(candWords).length;
+          if (overlap * 2 >= targetWords.length) {
+            match = candidate;
+            break;
+          }
+        }
+      }
+      if (match == null) return null;
+
+      final info = await JioSaavnService.instance.getAudioStreamInfo(
+        match.videoId,
+        quality: quality,
+      );
+      return AudioStreamInfo(
+        url: info.url,
+        headers: info.headers,
+        mimeType: info.mimeType,
+        bitrateBps: info.bitrateBps,
+        sampleRateHz: info.sampleRateHz,
+        channels: info.channels,
+        codec: info.codec,
+        clientTag: 'JIOSAAVN_FALLBACK',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<LocalLosslessTrack?> playLocalLosslessFile() async {
+    final track = await LosslessAudioService.instance.pickLocalLosslessTrack();
+    if (track == null) return null;
+    final id = 'local_${DateTime.now().millisecondsSinceEpoch}';
+    _localTracks[id] = track;
+    final song = SongItem(
+      videoId: id,
+      title: track.title,
+      artists: [ArtistRef(name: track.artist)],
+      album: track.album.isNotEmpty ? AlbumRef(name: track.album) : null,
+      durationSeconds: track.durationSeconds > 0 ? track.durationSeconds : null,
+      thumbnailUrl: '',
+    );
+    await playSong(song, autoFetchRadio: false);
+    return track;
+  }
+
+  Future<void> retryCurrent() async {
+    final song = currentSong;
+    if (song != null) {
+      YtMusicService.instance.invalidateStreamCache(song.videoId);
+    }
+    await _startCurrentTrack();
+  }
+
+  Future<SystemEqResult> openSystemEqualizer() {
+    return LosslessAudioService.instance.openSystemEq(
+      audioSessionId: androidAudioSessionId,
+    );
+  }
+
+  Future<void> _loadLyrics(SongItem song, int metaGen) async {
+    final preferred = activeLyricsProvider.supportsSynced
+        ? activeLyricsProvider
+        : LyricsProviderType.auto;
+    final res = await LyricsService.instance.getLyrics(
+      song,
+      provider: preferred,
+      syncedOnly: true,
+    );
+    if (_disposed || metaGen != _trackMetadataGen) return;
+    _lyrics = (res != null && res.hasSynced) ? res : null;
+    _isLoadingLyrics = false;
+    notifyListeners();
+  }
+
+  Future<void> reloadLyrics({
+    LyricsProviderType? provider,
+    bool forceRefresh = true,
+  }) async {
+    final song = currentSong;
+    if (provider != null) {
+      _trackLyricsProviderOverride = provider;
+    }
+    if (song == null) {
+      notifyListeners();
+      return;
+    }
+    final metaGen = _trackMetadataGen;
+    _isLoadingLyrics = true;
+    notifyListeners();
+    final requested = provider ?? activeLyricsProvider;
+    final targetProvider =
+        requested.supportsSynced ? requested : LyricsProviderType.auto;
+    final res = await LyricsService.instance.getLyrics(
+      song,
+      provider: targetProvider,
+      forceRefresh: forceRefresh,
+      syncedOnly: true,
+    );
+    if (_disposed || metaGen != _trackMetadataGen) return;
+    _lyrics = (res != null && res.hasSynced) ? res : null;
+    _isLoadingLyrics = false;
+    notifyListeners();
+  }
+
+  Future<void> _prewarmNextTrack(int metaGen) async {
+    if (_disposed || metaGen != _trackMetadataGen) return;
+    if (debugStreamResolver != null) return;
+    final nextIdx = _currentIndex + 1;
+    if (nextIdx < 0 || nextIdx >= _queue.length) return;
+    final nextSong = _queue[nextIdx];
+    if (_localTracks[nextSong.videoId] != null ||
+        DownloadService.instance.getLocalFilePath(nextSong.videoId) != null) {
+      return;
+    }
+    if (!_prewarmingVideoIds.add(nextSong.videoId)) return;
+    try {
+      if (JioSaavnService.isSaavnSongId(nextSong.videoId)) {
+        await JioSaavnService.instance.getAudioStreamInfo(
+          nextSong.videoId,
+          quality: settings.audioQuality,
+        );
+      } else {
+        await YtMusicService.instance.getAudioStreamInfo(
+          nextSong.videoId,
+          quality: settings.audioQuality,
+        );
+      }
+    } catch (_) {
+    } finally {
+      _prewarmingVideoIds.remove(nextSong.videoId);
+    }
+  }
+
+  Future<void> _precacheTrackArtwork(SongItem song, int metaGen) async {
+    try {
+      final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
+      final dpr = view?.devicePixelRatio ?? 2.0;
+      final screenW = view != null ? (view.physicalSize.width / dpr) : 360.0;
+      final artSize = (screenW - 52).clamp(230.0, 352.0);
+      final targetPx = ArtworkImage.targetCacheWidth(artSize, dpr);
+
+      if (song.highResThumbnail.isNotEmpty) {
+        await ArtworkImage.precacheBestCandidate(
+          primaryUrl: song.highResThumbnail,
+          candidates: [song.highResThumbnail, ...song.thumbnailFallbacks],
+          cacheWidth: targetPx,
+        );
+      }
+
+      if (_disposed || metaGen != _trackMetadataGen) return;
+      if (_currentIndex >= 0 && _currentIndex + 1 < _queue.length) {
+        final nextSong = _queue[_currentIndex + 1];
+        if (nextSong.highResThumbnail.isNotEmpty) {
+          unawaited(
+            ArtworkImage.precacheBestCandidate(
+              primaryUrl: nextSong.highResThumbnail,
+              candidates: [
+                nextSong.highResThumbnail,
+                ...nextSong.thumbnailFallbacks,
+              ],
+              cacheWidth: targetPx,
+            ),
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _extractDominantColor(SongItem song, int metaGen) async {
+    try {
+      final sourceUrl = song.thumbnailUrl.isNotEmpty
+          ? song.thumbnailUrl
+          : song.highResThumbnail;
+      if (sourceUrl.isEmpty) return;
+      final scheme = await ColorScheme.fromImageProvider(
+        provider: ResizeImage(NetworkImage(sourceUrl), width: 120),
+        brightness: Brightness.dark,
+      );
+      if (_disposed || metaGen != _trackMetadataGen) return;
+      _dominantColor = scheme.primary;
+      notifyListeners();
+    } catch (_) {
+      if (!_disposed && metaGen == _trackMetadataGen) {
+        _dominantColor = DwaniColors.seed;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> togglePlayPause() async {
+    if (currentSong == null) return;
+    _pausedByAudioFocus = false;
+    if (_isPlaying) {
+      if (_useJustAudio) {
+        await _justPlayer?.pause();
+      } else {
+        await _fallbackPlayer?.pause();
+      }
+    } else {
+      if (_errorMessage != null) {
+        await _startCurrentTrack();
+      } else if (_useJustAudio) {
+        unawaited(_audioSession?.setActive(true));
+        final player = _justPlayer;
+        if (player == null) {
+          await _startCurrentTrack();
+          return;
+        }
+        if (player.processingState == ja.ProcessingState.completed) {
+          await player.seek(Duration.zero);
+        }
+        unawaited(player.play());
+      } else {
+        await _fallbackPlayer?.resume();
+      }
+    }
+    _syncBackgroundNotification();
+  }
+
+  Future<void> seekTo(Duration target) async {
+    if (_useJustAudio) {
+      await _justPlayer?.seek(target);
+    } else {
+      await _fallbackPlayer?.seek(target);
+    }
+    _position = target;
+    notifyListeners();
+    unawaited(_syncHomeWidget(force: true));
+    _syncBackgroundNotification();
+  }
+
+  Future<void> setVolume(double value) async {
+    final clamped = value.clamp(0.0, 1.0);
+    if ((clamped - _volume).abs() < 0.005) return;
+    _volume = clamped;
+    notifyListeners();
+    if (_useJustAudio) {
+      await _justPlayer?.setVolume(_volume);
+    } else {
+      await _fallbackPlayer?.setVolume(_volume);
+    }
+  }
+
+  Future<void> skipNext() async {
+    if (_queue.isEmpty) return;
+    if (_shuffle && _queue.length > 1) {
+      int nextIdx;
+      final rng = Random();
+      do {
+        nextIdx = rng.nextInt(_queue.length);
+      } while (nextIdx == _currentIndex);
+      _currentIndex = nextIdx;
+      await _startCurrentTrack();
+      return;
+    }
+
+    if (_currentIndex < _queue.length - 1) {
+      _currentIndex++;
+      await _startCurrentTrack();
+    } else if (_repeatMode == DwaniRepeatMode.all) {
+      _currentIndex = 0;
+      await _startCurrentTrack();
+    }
+  }
+
+  Future<void> skipPrevious() async {
+    if (_queue.isEmpty) return;
+    if (_position.inSeconds > 4) {
+      await seekTo(Duration.zero);
+      return;
+    }
+    if (_currentIndex > 0) {
+      _currentIndex--;
+      await _startCurrentTrack();
+    } else {
+      await seekTo(Duration.zero);
+    }
+  }
+
+  void toggleShuffle() {
+    _shuffle = !_shuffle;
+    notifyListeners();
+  }
+
+  void cycleRepeatMode() {
+    final nextIndex = (_repeatMode.index + 1) % DwaniRepeatMode.values.length;
+    _repeatMode = DwaniRepeatMode.values[nextIndex];
+    notifyListeners();
+  }
+
+  void playNextInQueue(SongItem song) {
+    if (_queue.isEmpty) {
+      playSong(song);
+      return;
+    }
+    final insertPos = (_currentIndex + 1).clamp(0, _queue.length);
+    _queue.insert(insertPos, song);
+    notifyListeners();
+    _syncQueueToHandler();
+    _syncBackgroundNotification();
+    unawaited(_prewarmNextTrack(_trackMetadataGen));
+  }
+
+  void addToQueue(SongItem song) {
+    if (_queue.isEmpty) {
+      playSong(song);
+      return;
+    }
+    _queue.add(song);
+    notifyListeners();
+    _syncQueueToHandler();
+    _syncBackgroundNotification();
+  }
+
+  void removeFromQueue(int index) {
+    if (index < 0 || index >= _queue.length || index == _currentIndex) return;
+    _queue.removeAt(index);
+    if (index < _currentIndex) _currentIndex--;
+    notifyListeners();
+    _syncQueueToHandler();
+    _syncBackgroundNotification();
+  }
+
+  void reorderQueue(int oldIndex, int newIndex) {
+    if (oldIndex < 0 ||
+        oldIndex >= _queue.length ||
+        newIndex < 0 ||
+        newIndex >= _queue.length) {
+      return;
+    }
+    final currentId = currentSong?.videoId;
+    final item = _queue.removeAt(oldIndex);
+    _queue.insert(newIndex, item);
+    if (currentId != null) {
+      _currentIndex = _queue.indexWhere((s) => s.videoId == currentId);
+    }
+    notifyListeners();
+    _syncQueueToHandler();
+  }
+
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    _sleepTicker?.cancel();
+    if (duration == null) {
+      _sleepRemaining = null;
+      notifyListeners();
+      return;
+    }
+    _sleepRemaining = duration;
+    notifyListeners();
+
+    _sleepTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_sleepRemaining == null) return;
+      final next = _sleepRemaining! - const Duration(seconds: 1);
+      if (next <= Duration.zero) {
+        _sleepRemaining = null;
+        _sleepTicker?.cancel();
+      } else {
+        _sleepRemaining = next;
+      }
+      notifyListeners();
+    });
+
+    _sleepTimer = Timer(duration, () async {
+      _sleepRemaining = null;
+      _sleepTicker?.cancel();
+      if (_useJustAudio) {
+        await _justPlayer?.pause();
+      } else {
+        await _fallbackPlayer?.pause();
+      }
+      notifyListeners();
+      _syncBackgroundNotification();
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    settings.removeListener(_onExternalDepsChanged);
+    library.removeListener(_onExternalDepsChanged);
+    if (ShakeToSkipService.instance.onShakeTriggered == _handleShakeTriggered) {
+      ShakeToSkipService.instance.onShakeTriggered = null;
+    }
+    final hw = HomeWidgetService.instance;
+    if (hw.onPlayPauseRequested == togglePlayPause) {
+      hw.onPlayPauseRequested = null;
+    }
+    if (hw.onSkipNextRequested == skipNext) {
+      hw.onSkipNextRequested = null;
+    }
+    if (hw.onSkipPreviousRequested == skipPrevious) {
+      hw.onSkipPreviousRequested = null;
+    }
+    if (hw.onToggleLikeRequested == _handleWidgetToggleLike) {
+      hw.onToggleLikeRequested = null;
+    }
+    _shakeSkipController.close();
+    _loadGeneration++;
+    _sleepTimer?.cancel();
+    _sleepTicker?.cancel();
+    for (final sub in _playerSubs) {
+      sub.cancel();
+    }
+    _playerSubs.clear();
+    if (_justPlayer != null &&
+        _justPlayer != DwaniAudioHandler.instance?.player) {
+      _justPlayer?.dispose();
+    }
+    _fallbackPlayer?.dispose();
+    super.dispose();
+  }
+}
+
+// ==================== SPOTIFY SDK PROVIDER ====================
+
+class DwaniSpotifyProvider extends ChangeNotifier {
+  static const _keyClientId = 'dwani_spotify_client_id';
+  static const _keyRedirectUri = 'dwani_spotify_redirect_uri';
+  static const _keyAccessToken = 'dwani_spotify_access_token';
+  static const _keyTokenExpiryMs = 'dwani_spotify_token_expiry_ms';
+  static const _keyProfile = 'dwani_spotify_profile';
+
+  String _clientId = '';
+  String _redirectUri = SpotifyService.defaultRedirectUri;
+  String? _accessToken;
+  int _tokenExpiryMs = 0;
+  SpotifyUserProfile? _profile;
+
+  bool _isSpotifyInstalled = false;
+  bool _isConnected = false;
+  bool _isConnecting = false;
+  bool _isAuthorizing = false;
+  bool _isLoadingLibrary = false;
+  bool _isSearching = false;
+  bool _canPlayOnDemand = false;
+
+  SpotifyPlayerState? _playerState;
+  Uint8List? _currentArtBytes;
+  String? _loadedArtUri;
+
+  List<SpotifyRemoteItem> _recommendedItems = [];
+  List<SpotifyPlaylistItem> _playlists = [];
+  List<SpotifyTrackItem> _savedTracks = [];
+  List<SpotifyTrackItem> _searchResults = [];
+  String? _errorMessage;
+
+  Timer? _positionTicker;
+  StreamSubscription<({bool connected, String? error})>? _connSub;
+  StreamSubscription<SpotifyPlayerState>? _playerStateSub;
+  bool _disposed = false;
+
+  @visibleForTesting
+  Future<List<SongItem>> Function(String query)? debugDwaniSearcher;
+
+  DwaniSpotifyProvider() {
+    _connSub = SpotifyService.instance.connectionStream.listen((evt) {
+      _handleConnectionChanged(evt.connected, evt.error);
+    });
+    _playerStateSub =
+        SpotifyService.instance.playerStateStream.listen(_handlePlayerStateChanged);
+  }
+
+  String get clientId => _clientId;
+  String get redirectUri => _redirectUri;
+  bool get hasClientId => _clientId.trim().isNotEmpty;
+  bool get hasValidToken =>
+      _accessToken != null &&
+      _accessToken!.isNotEmpty &&
+      (_tokenExpiryMs == 0 ||
+          DateTime.now().millisecondsSinceEpoch < _tokenExpiryMs - 30000);
+  bool get isSignedIn => hasValidToken;
+  SpotifyUserProfile? get profile => _profile;
+
+  bool get androidSupported => SpotifyService.instance.isAndroidSupported;
+  bool get isSpotifyInstalled => _isSpotifyInstalled;
+  bool get isConnected => _isConnected;
+  bool get isConnecting => _isConnecting;
+  bool get isAuthorizing => _isAuthorizing;
+  bool get isLoadingLibrary => _isLoadingLibrary;
+  bool get isSearching => _isSearching;
+  bool get canPlayOnDemand => _canPlayOnDemand;
+
+  SpotifyPlayerState? get playerState => _playerState;
+  Uint8List? get currentArtBytes => _currentArtBytes;
+  List<SpotifyRemoteItem> get recommendedItems => _recommendedItems;
+  List<SpotifyPlaylistItem> get playlists => _playlists;
+  List<SpotifyTrackItem> get savedTracks => _savedTracks;
+  List<SpotifyTrackItem> get searchResults => _searchResults;
+  String? get errorMessage => _errorMessage;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    _clientId = (prefs.getString(_keyClientId) ?? '').trim();
+    final savedRedirect = (prefs.getString(_keyRedirectUri) ?? '').trim();
+    _redirectUri = savedRedirect.isNotEmpty
+        ? savedRedirect
+        : SpotifyService.defaultRedirectUri;
+    _accessToken = prefs.getString(_keyAccessToken);
+    _tokenExpiryMs = prefs.getInt(_keyTokenExpiryMs) ?? 0;
+
+    final rawProfile = prefs.getString(_keyProfile);
+    if (rawProfile != null && rawProfile.isNotEmpty) {
+      try {
+        _profile = SpotifyUserProfile.fromJson(
+          jsonDecode(rawProfile) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+
+    if (!hasValidToken && _accessToken != null) {
+      _accessToken = null;
+      _tokenExpiryMs = 0;
+    }
+
+    await refreshEnvironmentStatus();
+    notifyListeners();
+
+    if (hasValidToken) {
+      unawaited(refreshWebLibrary());
+    }
+  }
+
+  Future<void> refreshEnvironmentStatus() async {
+    _isSpotifyInstalled = await SpotifyService.instance.isSpotifyInstalled();
+    _isConnected = await SpotifyService.instance.isConnected();
+    notifyListeners();
+    if (_isConnected) {
+      await refreshRemoteData();
+    }
+  }
+
+  Future<void> saveConfig({
+    required String clientId,
+    String? redirectUri,
+  }) async {
+    _clientId = clientId.trim();
+    final nextRedirect = redirectUri?.trim() ?? '';
+    _redirectUri = nextRedirect.isNotEmpty
+        ? nextRedirect
+        : SpotifyService.defaultRedirectUri;
+    _errorMessage = null;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyClientId, _clientId);
+    await prefs.setString(_keyRedirectUri, _redirectUri);
+  }
+
+  Future<bool> authorize() async {
+    if (!hasClientId) {
+      _errorMessage = 'Enter your Spotify Client ID first.';
+      notifyListeners();
+      return false;
+    }
+
+    _isAuthorizing = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final res = await SpotifyService.instance.authorize(
+      clientId: _clientId,
+      redirectUri: _redirectUri,
+    );
+
+    _isAuthorizing = false;
+    if (res.cancelled) {
+      notifyListeners();
+      return false;
+    }
+    if (!res.isSuccess) {
+      _errorMessage = res.error ?? 'Spotify sign-in failed.';
+      notifyListeners();
+      return false;
+    }
+
+    _accessToken = res.accessToken;
+    _tokenExpiryMs =
+        DateTime.now().millisecondsSinceEpoch + (res.expiresInSeconds * 1000);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAccessToken, _accessToken!);
+    await prefs.setInt(_keyTokenExpiryMs, _tokenExpiryMs);
+    notifyListeners();
+
+    await refreshWebLibrary();
+    return true;
+  }
+
+  Future<bool> connectAppRemote({bool showAuthView = true}) async {
+    if (!hasClientId) {
+      _errorMessage = 'Enter your Spotify Client ID first.';
+      notifyListeners();
+      return false;
+    }
+
+    _isConnecting = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final res = await SpotifyService.instance.connect(
+      clientId: _clientId,
+      redirectUri: _redirectUri,
+      showAuthView: showAuthView,
+    );
+
+    _isConnecting = false;
+    _isConnected = res.connected;
+    if (!res.connected) {
+      _errorMessage = res.error ?? 'Unable to connect to Spotify App Remote.';
+      _syncPositionTicker();
+      notifyListeners();
+      return false;
+    }
+
+    await refreshRemoteData();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> disconnectAppRemote() async {
+    await SpotifyService.instance.disconnect();
+    _isConnected = false;
+    _playerState = null;
+    _currentArtBytes = null;
+    _loadedArtUri = null;
+    _recommendedItems = [];
+    _syncPositionTicker();
+    notifyListeners();
+  }
+
+  Future<void> signOut() async {
+    _accessToken = null;
+    _tokenExpiryMs = 0;
+    _profile = null;
+    _playlists = [];
+    _savedTracks = [];
+    _searchResults = [];
+    _errorMessage = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyAccessToken);
+    await prefs.remove(_keyTokenExpiryMs);
+    await prefs.remove(_keyProfile);
+    if (_isConnected) {
+      await disconnectAppRemote();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshRemoteData() async {
+    if (!_isConnected) return;
+    final state = await SpotifyService.instance.getPlayerState();
+    final canPlay = await SpotifyService.instance.getCanPlayOnDemand();
+    final recs = await SpotifyService.instance.getRecommendedItems();
+    if (_disposed) return;
+
+    _canPlayOnDemand = canPlay;
+    _recommendedItems = recs;
+    if (state != null) {
+      _applyPlayerState(state);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Future<List<SpotifyRemoteItem>> loadRemoteChildren(String uri) {
+    return SpotifyService.instance.getChildrenOfItem(uri);
+  }
+
+  Future<void> refreshWebLibrary() async {
+    final token = _accessToken;
+    if (token == null || token.isEmpty || !hasValidToken) return;
+
+    _isLoadingLibrary = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final results = await Future.wait([
+        SpotifyService.instance.fetchCurrentUser(token),
+        SpotifyService.instance.fetchUserPlaylists(token),
+        SpotifyService.instance.fetchSavedTracks(token),
+      ]);
+      if (_disposed) return;
+      _profile = results[0] as SpotifyUserProfile;
+      _playlists = results[1] as List<SpotifyPlaylistItem>;
+      _savedTracks = results[2] as List<SpotifyTrackItem>;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyProfile, jsonEncode(_profile!.toJson()));
+    } on SpotifyAuthExpiredException {
+      _accessToken = null;
+      _tokenExpiryMs = 0;
+      _errorMessage = 'Spotify session expired. Please sign in again.';
+    } catch (e) {
+      _errorMessage = 'Could not load Spotify library: $e';
+    } finally {
+      _isLoadingLibrary = false;
+      notifyListeners();
+    }
+  }
+
+  Future<List<SpotifyTrackItem>> fetchPlaylistTracks(String playlistId) async {
+    final token = _accessToken;
+    if (token == null || token.isEmpty || !hasValidToken) {
+      return const [];
+    }
+    try {
+      return await SpotifyService.instance.fetchPlaylistTracks(
+        token,
+        playlistId,
+      );
+    } on SpotifyAuthExpiredException {
+      _accessToken = null;
+      _tokenExpiryMs = 0;
+      _errorMessage = 'Spotify session expired. Please sign in again.';
+      notifyListeners();
+      return const [];
+    } catch (e) {
+      _errorMessage = 'Unable to load playlist tracks: $e';
+      notifyListeners();
+      return const [];
+    }
+  }
+
+  Future<void> searchTracks(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      _searchResults = [];
+      notifyListeners();
+      return;
+    }
+    final token = _accessToken;
+    if (token == null || token.isEmpty || !hasValidToken) {
+      _errorMessage = 'Sign in with Spotify to search the Spotify catalog.';
+      notifyListeners();
+      return;
+    }
+
+    _isSearching = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      _searchResults = await SpotifyService.instance.searchTracks(
+        token,
+        trimmed,
+      );
+    } on SpotifyAuthExpiredException {
+      _accessToken = null;
+      _tokenExpiryMs = 0;
+      _errorMessage = 'Spotify session expired. Please sign in again.';
+    } catch (e) {
+      _errorMessage = 'Spotify search failed: $e';
+    } finally {
+      _isSearching = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> playSpotifyUri(String uri) async {
+    if (!_isConnected) {
+      final ok = await connectAppRemote();
+      if (!ok) return false;
+    }
+    final played = await SpotifyService.instance.playUri(uri);
+    if (!played) {
+      _errorMessage = 'Spotify App Remote could not start playback for this item.';
+      notifyListeners();
+    }
+    return played;
+  }
+
+  Future<void> togglePlayPause() async {
+    if (!_isConnected) return;
+    if (_playerState?.isPaused ?? true) {
+      await SpotifyService.instance.resume();
+    } else {
+      await SpotifyService.instance.pause();
+    }
+  }
+
+  Future<void> skipNext() => SpotifyService.instance.skipNext();
+  Future<void> skipPrevious() => SpotifyService.instance.skipPrevious();
+
+  Future<void> seekTo(Duration position) async {
+    await SpotifyService.instance.seekTo(position);
+    if (_playerState != null) {
+      _playerState = _playerState!.copyWith(positionMs: position.inMilliseconds);
+      notifyListeners();
+    }
+  }
+
+  Future<void> toggleShuffle() => SpotifyService.instance.toggleShuffle();
+  Future<void> toggleRepeat() => SpotifyService.instance.toggleRepeat();
+
+  Future<SongItem?> playTrackInDwani(
+    SpotifyTrackItem track,
+    DwaniPlayerProvider dwaniPlayer, {
+    String countryCode = 'IN',
+  }) async {
+    final query = track.searchQuery;
+    if (query.isEmpty) return null;
+
+    final candidates = debugDwaniSearcher != null
+        ? await debugDwaniSearcher!(query)
+        : (await YtMusicService.instance.search(
+            query,
+            filter: SearchFilter.songs,
+            countryCode: countryCode,
+          ))
+            .songs;
+    if (candidates.isEmpty) {
+      _errorMessage = 'No matching stream found in Dwani for "${track.title}".';
+      notifyListeners();
+      return null;
+    }
+
+    final best = candidates.first;
+    final enriched = best.thumbnailUrl.isNotEmpty || track.imageUrl.isEmpty
+        ? best
+        : SongItem(
+            videoId: best.videoId,
+            title: best.title,
+            artists: best.artists,
+            album: best.album,
+            durationSeconds: best.durationSeconds,
+            durationText: best.durationText,
+            thumbnailUrl: track.imageUrl,
+            isExplicit: best.isExplicit,
+            views: best.views,
+          );
+    await dwaniPlayer.playSong(enriched);
+    return enriched;
+  }
+
+  void clearError() {
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  void _handleConnectionChanged(bool connected, String? error) {
+    _isConnected = connected;
+    if (!connected) {
+      _playerState = null;
+      _currentArtBytes = null;
+      _loadedArtUri = null;
+      if (error != null && error.isNotEmpty) {
+        _errorMessage = error;
+      }
+      _syncPositionTicker();
+      notifyListeners();
+    } else {
+      _errorMessage = null;
+      unawaited(refreshRemoteData());
+    }
+  }
+
+  void _handlePlayerStateChanged(SpotifyPlayerState state) {
+    _isConnected = true;
+    _applyPlayerState(state);
+  }
+
+  void _applyPlayerState(SpotifyPlayerState state) {
+    _playerState = state;
+    _syncPositionTicker();
+    notifyListeners();
+
+    final imageUri = state.imageUri;
+    if (imageUri != null &&
+        imageUri.isNotEmpty &&
+        imageUri != _loadedArtUri) {
+      _loadedArtUri = imageUri;
+      unawaited(_fetchTrackArt(imageUri));
+    } else if (imageUri == null || imageUri.isEmpty) {
+      _loadedArtUri = null;
+      _currentArtBytes = null;
+    }
+  }
+
+  Future<void> _fetchTrackArt(String imageUri) async {
+    final bytes = await SpotifyService.instance.getTrackImage(imageUri);
+    if (_disposed || _loadedArtUri != imageUri) return;
+    _currentArtBytes = bytes;
+    notifyListeners();
+  }
+
+  void _syncPositionTicker() {
+    _positionTicker?.cancel();
+    _positionTicker = null;
+    final state = _playerState;
+    if (_disposed || !_isConnected || state == null || state.isPaused) return;
+
+    _positionTicker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      final current = _playerState;
+      if (_disposed || !_isConnected || current == null || current.isPaused) {
+        _positionTicker?.cancel();
+        _positionTicker = null;
+        return;
+      }
+      final nextMs = (current.positionMs + 500).clamp(
+        0,
+        current.durationMs > 0 ? current.durationMs : current.positionMs + 500,
+      );
+      _playerState = current.copyWith(positionMs: nextMs);
+      notifyListeners();
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _positionTicker?.cancel();
+    _positionTicker = null;
+    _connSub?.cancel();
+    _connSub = null;
+    _playerStateSub?.cancel();
+    _playerStateSub = null;
+    super.dispose();
+  }
+}

@@ -1,0 +1,473 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../models/music_models.dart';
+import '../providers/dwani_provider.dart';
+import '../services/jiosaavn_service.dart';
+import '../services/ytmusic_service.dart';
+import '../theme/dwani_theme.dart';
+import '../widgets/artwork_image.dart';
+import '../widgets/aurora_glass.dart';
+import '../widgets/section_widgets.dart';
+import 'detail_screens.dart';
+import 'jiosaavn_screen.dart';
+import 'ytm_signin_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  final HomeFeedData? debugInitialFeed;
+
+  const HomeScreen({super.key, this.debugInitialFeed});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  HomeFeedData? _feed;
+  JioSaavnHomeFeed? _saavnFeed;
+  bool _isLoading = true;
+  bool _isLoadingChart = false;
+  String? _error;
+  int _selectedMoodIdx = 0;
+  String? _lastCountry;
+  bool? _lastSignedIn;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final country = context.watch<DwaniSettingsProvider>().countryCode;
+    final signedIn = context.watch<DwaniAuthProvider>().isSignedIn;
+    if (_lastCountry != country || _lastSignedIn != signedIn) {
+      _lastCountry = country;
+      _lastSignedIn = signedIn;
+      _loadHome();
+    }
+  }
+
+  Future<void> _loadHome() async {
+    if (widget.debugInitialFeed != null) {
+      setState(() {
+        _feed = widget.debugInitialFeed;
+        _isLoading = false;
+        _error = null;
+      });
+      return;
+    }
+
+    final country = context.read<DwaniSettingsProvider>().countryCode;
+    final chip = YtMusicService.homeMoodChips[_selectedMoodIdx];
+
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    _loadJioSaavn(category: _selectedMoodIdx == 0 ? 'Trending' : chip.label);
+
+    try {
+      final data = await YtMusicService.instance.getHomeFeed(
+        countryCode: country,
+        moodParams: chip.params,
+        moodLabel: chip.label,
+      );
+      if (!mounted) return;
+      setState(() {
+        _feed = data;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Could not load YouTube Music feed. Check your connection.';
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _loadJioSaavn({String category = 'Trending'}) async {
+    try {
+      final data =
+          await JioSaavnService.instance.getExploreFeed(category: category);
+      if (!mounted) return;
+      setState(() => _saavnFeed = data);
+    } catch (_) {
+      // Non-blocking: YouTube Music feed remains functional if JioSaavn is unreachable.
+    }
+  }
+
+  Future<void> _changeChartCountry(String code) async {
+    await context.read<DwaniSettingsProvider>().setCountryCode(code);
+    setState(() => _isLoadingChart = true);
+    try {
+      final chart = await YtMusicService.instance.getCharts(countryCode: code);
+      if (!mounted) return;
+      setState(() {
+        _feed = HomeFeedData(
+          sections: _feed?.sections ?? [],
+          moodsAndGenres: _feed?.moodsAndGenres ?? [],
+          chart: chart,
+          featuredPlaylists: _feed?.featuredPlaylists ?? [],
+        );
+        _isLoadingChart = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isLoadingChart = false);
+    }
+  }
+
+  String _greeting() {
+    final hour = DateTime.now().hour;
+    if (hour >= 5 && hour < 12) return 'Good Morning';
+    if (hour >= 12 && hour < 17) return 'Good Afternoon';
+    if (hour >= 17 && hour < 22) return 'Good Evening';
+    return 'Good Night';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final glass = DwaniGlassTheme.of(context);
+    final isDark = glass.isDark;
+    final country = context.watch<DwaniSettingsProvider>().countryCode;
+    final library = context.watch<DwaniLibraryProvider>();
+    final auth = context.watch<DwaniAuthProvider>();
+    final firstName = auth.isSignedIn && (auth.account?.name.trim().isNotEmpty ?? false)
+        ? auth.account!.name.trim().split(RegExp(r'\s+')).first
+        : null;
+    final greetingText =
+        firstName != null ? '${_greeting()}, $firstName' : _greeting();
+
+    final isCyber = glass.isCyber;
+    final cyberPillColors = [
+      glass.accentPrimary,
+      glass.accentSecondary,
+      glass.accentTertiary,
+      const Color(0xFFFFB84D),
+    ];
+
+    return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
+      body: AuroraBackground(
+        child: RefreshIndicator(
+          onRefresh: _loadHome,
+          color: glass.accentPrimary,
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverAppBar(
+                floating: true,
+                snap: true,
+                backgroundColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent,
+                toolbarHeight: 64,
+                titleSpacing: 16,
+                title: Row(
+                  children: [
+                    if (isCyber) ...[
+                      _CyberBrandEqualizerIcon(
+                        cyan: glass.accentPrimary,
+                        magenta: glass.accentSecondary,
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Flexible(
+                      child: Text(
+                        greetingText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: isCyber ? 0.3 : -0.4,
+                          color: isCyber
+                              ? glass.accentPrimary
+                              : (isDark ? Colors.white : null),
+                          shadows: isCyber
+                              ? [
+                                  Shadow(
+                                    color: glass.accentPrimary
+                                        .withValues(alpha: 0.55),
+                                    blurRadius: 12,
+                                  ),
+                                ]
+                              : null,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => auth.isSignedIn
+                                ? const SettingsScreen()
+                                : const YtmSignInScreen(),
+                          ),
+                        );
+                      },
+                      child: Container(
+                        width: isCyber ? 36 : null,
+                        height: isCyber ? 36 : null,
+                        padding: isCyber
+                            ? EdgeInsets.zero
+                            : const EdgeInsets.all(4),
+                        decoration: isCyber
+                            ? BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: glass.glassControlFill,
+                                border: Border.all(
+                                  color: glass.accentPrimary
+                                      .withValues(alpha: 0.78),
+                                  width: 1.3,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: glass.accentPrimary
+                                        .withValues(alpha: 0.28),
+                                    blurRadius: 12,
+                                  ),
+                                ],
+                              )
+                            : null,
+                        child: Center(
+                          widthFactor: isCyber ? null : 1.0,
+                          heightFactor: isCyber ? null : 1.0,
+                          child: auth.isSignedIn &&
+                                  auth.account?.avatarUrl.isNotEmpty == true
+                              ? ArtworkImage(
+                                  url: auth.account!.avatarUrl,
+                                  size: 24,
+                                  circular: true,
+                                )
+                              : Icon(
+                                  auth.isSignedIn
+                                      ? Icons.person_rounded
+                                      : Icons.person_outline_rounded,
+                                  size: isCyber ? 19 : 21,
+                                  color: isCyber
+                                      ? glass.accentPrimary
+                                      : (auth.isSignedIn
+                                          ? glass.accentPrimary
+                                          : glass.accentSecondary),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  AuroraGlassIconButton(
+                    tooltip: 'Settings',
+                    icon: Icons.settings_outlined,
+                    iconSize: 20,
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const SettingsScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 14),
+                ],
+              ),
+              // Glowing Neon Glass Mood Filter Pills
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: 48,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    itemCount: YtMusicService.homeMoodChips.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (context, idx) {
+                      final chip = YtMusicService.homeMoodChips[idx];
+                      return AuroraGlassPill(
+                        label: chip.label,
+                        selected: _selectedMoodIdx == idx,
+                        inactiveBorderColor: isCyber
+                            ? cyberPillColors[idx % cyberPillColors.length]
+                                .withValues(alpha: 0.65)
+                            : null,
+                        onTap: () {
+                          if (_selectedMoodIdx == idx) return;
+                          setState(() => _selectedMoodIdx = idx);
+                          _loadHome();
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ),
+                if (_selectedMoodIdx == 0)
+                  const SliverToBoxAdapter(
+                    child: HomePlaylistsSection(),
+                  ),
+                if (_isLoading)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(
+                            color: DwaniGlassTheme.of(context).accentPrimary,
+                          ),
+                          const SizedBox(height: 14),
+                          const Text('Tuning into YouTube Music...'),
+                        ],
+                      ),
+                    ),
+                  )
+                else if (_error != null)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.wifi_off_rounded,
+                              size: 52,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              _error!,
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodyLarge,
+                            ),
+                            const SizedBox(height: 16),
+                            Wrap(
+                              spacing: 10,
+                              children: [
+                                FilledButton.icon(
+                                  onPressed: _loadHome,
+                                  icon: const Icon(Icons.refresh_rounded),
+                                  label: const Text('Retry'),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => const JioSaavnScreen(),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.music_video_rounded),
+                                  label: const Text('Open JioSaavn'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else ...[
+                  SliverList(
+                    delegate: SliverChildListDelegate([
+                      for (final section
+                          in _feed?.sections ?? const <HomeSection>[])
+                        if (section.isQuickPicks)
+                          QuickPicksSection(section: section)
+                        else
+                          HomeCarouselSection(section: section),
+                      if (_selectedMoodIdx == 0 && library.history.isNotEmpty)
+                        HomeCarouselSection(
+                          section: HomeSection(
+                            title: 'Recently Played',
+                            songs: library.history.take(15).toList(),
+                          ),
+                        ),
+                      if (_feed?.featuredPlaylists.isNotEmpty == true)
+                        HomeCarouselSection(
+                          section: HomeSection(
+                            title: _selectedMoodIdx == 0
+                                ? 'Top Mixes for You'
+                                : '${YtMusicService.homeMoodChips[_selectedMoodIdx].label} Playlists',
+                            cards: _feed!.featuredPlaylists,
+                          ),
+                        ),
+                      if (_saavnFeed != null && _saavnFeed!.songs.isNotEmpty)
+                        QuickPicksSection(
+                          section: HomeSection(
+                            title: 'JioSaavn Trending',
+                            subtitle: '320 KBPS AAC',
+                            songs: _saavnFeed!.songs,
+                            isQuickPicks: true,
+                          ),
+                        ),
+                      if (_saavnFeed != null &&
+                          _saavnFeed!.playlists.isNotEmpty)
+                        HomeCarouselSection(
+                          section: HomeSection(
+                            title: 'JioSaavn Playlists',
+                            subtitle: 'JIOSAAVN',
+                            cards: _saavnFeed!.playlists,
+                          ),
+                        ),
+                      if (_selectedMoodIdx == 0) ...[
+                        ChartsSection(
+                          chart: _feed?.chart,
+                          selectedCountry: country,
+                          isLoading: _isLoadingChart,
+                          onCountryChanged: _changeChartCountry,
+                        ),
+                        MoodsGenresSection(
+                          items: _feed?.moodsAndGenres ?? const [],
+                        ),
+                      ],
+                      const SizedBox(height: 176),
+                    ]),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+    );
+  }
+}
+
+class _CyberBrandEqualizerIcon extends StatelessWidget {
+  final Color cyan;
+  final Color magenta;
+
+  const _CyberBrandEqualizerIcon({
+    required this.cyan,
+    required this.magenta,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const heights = [8.0, 14.0, 20.0, 13.0, 7.0];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (int i = 0; i < heights.length; i++)
+          Container(
+            width: 3,
+            height: heights[i],
+            margin: EdgeInsets.only(right: i < heights.length - 1 ? 2.2 : 0),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(2),
+              color: Color.lerp(cyan, magenta, i / (heights.length - 1)),
+              boxShadow: [
+                BoxShadow(
+                  color: Color.lerp(cyan, magenta, i / (heights.length - 1))!
+                      .withValues(alpha: 0.65),
+                  blurRadius: 6,
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+

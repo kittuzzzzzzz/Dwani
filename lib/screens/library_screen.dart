@@ -1,0 +1,1019 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../providers/dwani_provider.dart';
+import '../services/download_service.dart';
+import '../services/jiosaavn_service.dart';
+import '../theme/dwani_theme.dart';
+import '../widgets/artwork_image.dart';
+import '../widgets/aurora_glass.dart';
+import '../widgets/lossless_audio_sheet.dart';
+import '../widgets/song_tile.dart';
+import 'detail_screens.dart';
+import 'jiosaavn_screen.dart';
+import 'spotify_screen.dart';
+import 'ytm_signin_screen.dart';
+
+class LibraryScreen extends StatelessWidget {
+  const LibraryScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final glass = DwaniGlassTheme.of(context);
+    final isDark = glass.isDark;
+    final library = context.watch<DwaniLibraryProvider>();
+    final auth = context.watch<DwaniAuthProvider>();
+    final spotify = maybeWatchSpotify(context);
+    final settings = context.read<DwaniSettingsProvider>();
+    final player = context.read<DwaniPlayerProvider>();
+
+    return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
+      body: AuroraBackground(
+        child: CustomScrollView(
+          slivers: [
+            SliverAppBar(
+              floating: true,
+              snap: true,
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              toolbarHeight: 64,
+              titleSpacing: 16,
+              title: Text(
+                'Your Library',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                  color: isDark ? Colors.white : null,
+                ),
+              ),
+              actions: [
+                AuroraGlassIconButton(
+                  tooltip: 'Create Playlist',
+                  icon: Icons.add_rounded,
+                  iconSize: 22,
+                  onPressed: () => _showCreatePlaylist(context),
+                ),
+                const SizedBox(width: 8),
+                AuroraGlassIconButton(
+                  tooltip: 'Settings',
+                  icon: Icons.settings_outlined,
+                  iconSize: 20,
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const SettingsScreen(),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(width: 14),
+              ],
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 176),
+              sliver: SliverList(
+                delegate: SliverChildListDelegate([
+                  // YouTube Music Account Sync Card
+                  if (!auth.isSignedIn)
+                    AuroraGlassCard(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
+                      accentBorderColor:
+                          glass.accentPrimary.withValues(alpha: 0.25),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            padding: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: LinearGradient(
+                                colors: glass.activePillGradient,
+                              ),
+                            ),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: isDark
+                                    ? glass.sheetBackground
+                                    : theme.scaffoldBackgroundColor,
+                              ),
+                              child: Icon(
+                                Icons.account_circle_outlined,
+                                color: glass.accentPrimary,
+                                size: 26,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Connect YouTube Music',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: isDark ? Colors.white : null,
+                                  ),
+                                ),
+                                Text(
+                                  'Sync liked songs, playlists & personal mixes',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: glass.subtleText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          _GlassPillButton(
+                            label: 'Sign In',
+                            isDark: isDark,
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const YtmSignInScreen(),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    AuroraGlassCard(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(14),
+                      accentBorderColor:
+                          glass.accentPrimary.withValues(alpha: 0.28),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 48,
+                            height: 48,
+                            padding: const EdgeInsets.all(2.2),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: LinearGradient(
+                                colors: glass.activePillGradient,
+                              ),
+                            ),
+                            child: ArtworkImage(
+                              url: auth.account?.avatarUrl ?? '',
+                              size: 42,
+                              circular: true,
+                              fallbackIcon: Icons.person_rounded,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  auth.account?.name ?? 'YouTube Music Account',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: isDark ? Colors.white : null,
+                                  ),
+                                ),
+                                Text(
+                                  '${auth.ytmLikedSongs.length} liked • ${auth.ytmPlaylists.length} playlists',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: glass.accentPrimary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Sync YouTube Music Library',
+                            icon: auth.isLoading
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: glass.accentPrimary,
+                                    ),
+                                  )
+                                : const Icon(Icons.sync_rounded),
+                            onPressed: auth.isLoading
+                                ? null
+                                : () => auth.refreshYtmLibrary(
+                                      countryCode: settings.countryCode,
+                                    ),
+                          ),
+                          _GlassPillButton(
+                            label: 'Likes',
+                            isDark: isDark,
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => CollectionDetailScreen.local(
+                                    title: 'YouTube Music Likes',
+                                    subtitle:
+                                        '${auth.ytmLikedSongs.length} synced tracks',
+                                    songs: auth.ytmLikedSongs,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (auth.ytmPlaylists.isNotEmpty) ...[
+                      _LibrarySectionHeader(
+                        title: 'YouTube Music Playlists',
+                        isDark: isDark,
+                      ),
+                      AuroraGlassCard(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        child: Column(
+                          children: auth.ytmPlaylists
+                              .take(6)
+                              .map(
+                                (pl) => ListTile(
+                                  leading: ArtworkImage(
+                                    url: pl.thumbnailUrl,
+                                    size: 48,
+                                    borderRadius: 10,
+                                  ),
+                                  title: Text(
+                                    pl.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    pl.subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  trailing:
+                                      const Icon(Icons.chevron_right_rounded),
+                                  onTap: pl.browseId == null
+                                      ? null
+                                      : () => Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  CollectionDetailScreen.remote(
+                                                browseId: pl.browseId!,
+                                                title: pl.title,
+                                                subtitle: pl.subtitle,
+                                                thumbnailUrl: pl.thumbnailUrl,
+                                              ),
+                                            ),
+                                          ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
+                    ],
+                  ],
+
+                  // Services & Offline Glass Cards
+                  _LibrarySectionHeader(
+                    title: 'Services & Offline',
+                    isDark: isDark,
+                  ),
+
+                  // Lossless Audio Service & Local FLAC/WAV Player Card
+                  AuroraGlassCard(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    accentBorderColor:
+                        const Color(0xFF00E5FF).withValues(alpha: 0.28),
+                    child: ListTile(
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color:
+                              const Color(0xFF00E5FF).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: const Icon(
+                          Icons.high_quality_rounded,
+                          color: Color(0xFF00E5FF),
+                        ),
+                      ),
+                      title: const Text(
+                        'Lossless Audio Service',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Play local FLAC / WAV / ALAC or configure Bit-Perfect DAC',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      trailing: _GlassPillButton(
+                        label: 'Open File',
+                        isDark: isDark,
+                        onTap: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          final track = await player.playLocalLosslessFile();
+                          if (track != null) {
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Playing ${track.specs.shortBadge}: ${track.title}',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                      onTap: () => showLosslessAudioSheet(context),
+                    ),
+                  ),
+
+                  // Spotify Android SDK Integration Card
+                  AuroraGlassCard(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    accentBorderColor: kSpotifyGreen.withValues(alpha: 0.30),
+                    child: ListTile(
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: kSpotifyGreen.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: const Icon(
+                          Icons.graphic_eq_rounded,
+                          color: kSpotifyGreen,
+                        ),
+                      ),
+                      title: const Text(
+                        'Spotify',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                      subtitle: Text(
+                        spotify?.isConnected == true
+                            ? 'App Remote active • ${spotify?.playerState?.trackName ?? 'Connected'}'
+                            : spotify?.isSignedIn == true
+                                ? 'Signed in as ${spotify?.profile?.displayName ?? 'Spotify User'}'
+                                : 'Connect Spotify Android SDK, playlists & remote playback',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      trailing: _GlassPillButton(
+                        label: spotify?.isConnected == true ||
+                                spotify?.isSignedIn == true
+                            ? 'Open'
+                            : 'Connect',
+                        isDark: isDark,
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const SpotifyScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const SpotifyScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+
+                  // JioSaavn Streaming Card
+                  AuroraGlassCard(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    accentBorderColor: kJioSaavnTeal.withValues(alpha: 0.30),
+                    child: ListTile(
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: kJioSaavnTeal.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: const Icon(
+                          Icons.music_video_rounded,
+                          color: kJioSaavnTeal,
+                        ),
+                      ),
+                      title: const Text(
+                        'JioSaavn',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '320 kbps AAC • ${JioSaavnService.instance.baseUrl}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      trailing: _GlassPillButton(
+                        label: 'Explore',
+                        isDark: isDark,
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const JioSaavnScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const JioSaavnScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+
+                  // Downloads Card
+                  AuroraGlassCard(
+                    margin: const EdgeInsets.only(bottom: 16),
+                    accentBorderColor:
+                        glass.accentPrimary.withValues(alpha: 0.28),
+                    child: ListTile(
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: glass.accentPrimary.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Icon(
+                          Icons.download_for_offline_rounded,
+                          color: glass.accentPrimary,
+                        ),
+                      ),
+                      title: const Text(
+                        'Downloads',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                      subtitle: Text(
+                        library.downloadedSongs.isEmpty
+                            ? 'Save songs for offline playback'
+                            : '${library.downloadedSongs.length} offline ${library.downloadedSongs.length == 1 ? 'track' : 'tracks'} • ${DownloadedSong.formatByteSize(library.totalDownloadBytes)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => CollectionDetailScreen.downloads(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+
+                  // Quick-access 2x2 grid
+                  GridView.count(
+                    crossAxisCount: 2,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: 2.35,
+                    children: [
+                      _LibraryQuickTile(
+                        icon: Icons.favorite_rounded,
+                        color: DwaniColors.favorite,
+                        title: 'Liked Songs',
+                        subtitle: '${library.likedSongs.length} tracks',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => CollectionDetailScreen.local(
+                                title: 'Liked Songs',
+                                subtitle:
+                                    '${library.likedSongs.length} favorite tracks',
+                                songs: library.likedSongs,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      _LibraryQuickTile(
+                        icon: Icons.auto_awesome_rounded,
+                        color: glass.accentPrimary,
+                        title: 'Replay Mix',
+                        subtitle: '${library.replayMix.length} top tracks',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => CollectionDetailScreen.local(
+                                title: 'Replay Mix',
+                                subtitle: 'Your most played songs on Dwani',
+                                songs: library.replayMix,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      _LibraryQuickTile(
+                        icon: Icons.history_rounded,
+                        color: glass.accentSecondary,
+                        title: 'History',
+                        subtitle: '${library.history.length} recent',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => CollectionDetailScreen.local(
+                                title: 'Listening History',
+                                subtitle:
+                                    '${library.history.length} recently played',
+                                songs: library.history,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      _LibraryQuickTile(
+                        icon: Icons.insights_rounded,
+                        color: Colors.tealAccent,
+                        title: 'Insights',
+                        subtitle: '${library.totalPlays} total plays',
+                        onTap: () {
+                          showDialog<void>(
+                            context: context,
+                            builder: (dCtx) => AlertDialog(
+                              title: const Text('Dwani Listening Insights'),
+                              content: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('Total Plays: ${library.totalPlays}'),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                      'Liked Songs: ${library.likedSongs.length}'),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                      'Local Playlists: ${library.playlists.length}'),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                      'Followed Artists: ${library.followedArtists.length}'),
+                                ],
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(dCtx),
+                                  child: const Text('Close'),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+
+                  // Local Playlists
+                  Row(
+                    children: [
+                      _LibrarySectionHeader(
+                        title: 'Your Playlists',
+                        isDark: isDark,
+                        bottomPadding: 0,
+                      ),
+                      const Spacer(),
+                      TextButton.icon(
+                        onPressed: () => _showCreatePlaylist(context),
+                        icon: Icon(
+                          Icons.add_rounded,
+                          size: 18,
+                          color: glass.accentPrimary,
+                        ),
+                        label: Text(
+                          'New',
+                          style: TextStyle(
+                            color: glass.accentPrimary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (library.playlists.isEmpty)
+                    AuroraGlassCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Text(
+                        'Create custom playlists to organize your favorite tracks.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.62)
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  else
+                    AuroraGlassCard(
+                      child: Column(
+                        children: library.playlists
+                            .map(
+                              (pl) => ListTile(
+                                leading: ArtworkImage(
+                                  url: pl.songs.isNotEmpty
+                                      ? pl.songs.first.thumbnailUrl
+                                      : '',
+                                  size: 48,
+                                  borderRadius: 10,
+                                  fallbackIcon: Icons.queue_music_rounded,
+                                ),
+                                title: Text(
+                                  pl.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                subtitle: Text('${pl.songs.length} songs'),
+                                trailing: IconButton(
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 20,
+                                  ),
+                                  onPressed: () => library.deletePlaylist(pl.id),
+                                ),
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          CollectionDetailScreen.playlist(
+                                        playlistId: pl.id,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ),
+
+                  // Saved Albums & Playlists
+                  if (library.savedCollections.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    _LibrarySectionHeader(
+                      title: 'Saved Albums & Playlists',
+                      isDark: isDark,
+                    ),
+                    AuroraGlassCard(
+                      child: Column(
+                        children: library.savedCollections
+                            .map(
+                              (c) => ListTile(
+                                leading: ArtworkImage(
+                                  url: c.thumbnailUrl,
+                                  size: 48,
+                                  borderRadius: 10,
+                                ),
+                                title: Text(
+                                  c.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  c.subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing:
+                                    const Icon(Icons.chevron_right_rounded),
+                                onTap: c.browseId == null
+                                    ? null
+                                    : () => Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                            builder: (_) =>
+                                                CollectionDetailScreen.remote(
+                                              browseId: c.browseId!,
+                                              title: c.title,
+                                              subtitle: c.subtitle,
+                                              thumbnailUrl: c.thumbnailUrl,
+                                              isAlbum: c.type.name == 'album',
+                                            ),
+                                          ),
+                                        ),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ),
+                  ],
+
+                  // Followed Artists
+                  if (library.followedArtists.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    _LibrarySectionHeader(
+                      title: 'Followed Artists',
+                      isDark: isDark,
+                    ),
+                    SizedBox(
+                      height: 132,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: library.followedArtists.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 14),
+                        itemBuilder: (context, idx) {
+                          final artist = library.followedArtists[idx];
+                          return InkWell(
+                            onTap: artist.browseId == null
+                                ? null
+                                : () => Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => ArtistDetailScreen(
+                                          browseId: artist.browseId!,
+                                          artistName: artist.title,
+                                        ),
+                                      ),
+                                    ),
+                            borderRadius: BorderRadius.circular(14),
+                            child: SizedBox(
+                              width: 96,
+                              child: Column(
+                                children: [
+                                  ArtworkImage(
+                                    url: artist.thumbnailUrl,
+                                    size: 86,
+                                    circular: true,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    artist.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+
+                  // Recently Played quick list
+                  if (library.history.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        _LibrarySectionHeader(
+                          title: 'Recently Played',
+                          isDark: isDark,
+                          bottomPadding: 0,
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () =>
+                              player.playCollection(library.history),
+                          child: Text(
+                            'Play all',
+                            style: TextStyle(
+                              color: glass.accentPrimary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    ...library.history.take(8).toList().asMap().entries.map(
+                          (entry) => SongTile(
+                            song: entry.value,
+                            onTap: () => player.playCollection(
+                              library.history,
+                              startIndex: entry.key,
+                            ),
+                          ),
+                        ),
+                  ],
+                ]),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCreatePlaylist(BuildContext context) async {
+    final controller = TextEditingController();
+    try {
+      final name = await showDialog<String>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: const Text('Create Playlist'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (val) => Navigator.pop(dCtx, val.trim()),
+            decoration: const InputDecoration(hintText: 'Enter playlist name'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dCtx, controller.text.trim()),
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+      );
+      if (name != null && name.isNotEmpty && context.mounted) {
+        await context.read<DwaniLibraryProvider>().createPlaylist(name);
+      }
+    } finally {
+      controller.dispose();
+    }
+  }
+}
+
+class _LibrarySectionHeader extends StatelessWidget {
+  final String title;
+  final bool isDark;
+  final double bottomPadding;
+
+  const _LibrarySectionHeader({
+    required this.title,
+    required this.isDark,
+    this.bottomPadding = 8,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(4, 0, 4, bottomPadding),
+      child: Text(
+        title.toUpperCase(),
+        style: theme.textTheme.labelMedium?.copyWith(
+          fontSize: 12.2,
+          letterSpacing: 0.75,
+          fontWeight: FontWeight.w700,
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.60)
+              : theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+class _GlassPillButton extends StatelessWidget {
+  final String label;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _GlassPillButton({
+    required this.label,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.10)
+                : theme.colorScheme.primary.withValues(alpha: 0.12),
+            border: Border.all(
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.22)
+                  : theme.colorScheme.primary.withValues(alpha: 0.30),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: isDark
+                  ? const Color(0xFF7DEEFF)
+                  : theme.colorScheme.primary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LibraryQuickTile extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _LibraryQuickTile({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    return AuroraGlassCard(
+      borderRadius: 16,
+      onTap: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(11),
+              border: isDark
+                  ? Border.all(color: color.withValues(alpha: 0.32))
+                  : null,
+            ),
+            child: Icon(icon, color: color, size: 20),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: isDark ? Colors.white : null,
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.56)
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_player_name">Dwani Now Playing</string>
+    <string name="widget_player_description">Glassmorphism 4x2 player with artwork, progress, like, and playback controls</string>
+    <string name="widget_mini_name">Dwani Mini Bar</string>
+    <string name="widget_mini_description">Compact 4x1 frosted glass bar with artwork and playback controls</string>
+</resources>
