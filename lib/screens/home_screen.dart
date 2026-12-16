@@ -31,15 +31,29 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedMoodIdx = 0;
   String? _lastCountry;
   bool? _lastSignedIn;
+  bool _dismissedSignInBanner = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final country = context.watch<DwaniSettingsProvider>().countryCode;
-    final signedIn = context.watch<DwaniAuthProvider>().isSignedIn;
+    final auth = context.watch<DwaniAuthProvider>();
+    final signedIn = auth.isSignedIn;
     if (_lastCountry != country || _lastSignedIn != signedIn) {
+      final signedInChanged = _lastSignedIn != signedIn;
       _lastCountry = country;
       _lastSignedIn = signedIn;
+      if (!signedIn) {
+        _dismissedSignInBanner = false;
+      } else if (signedInChanged &&
+          widget.debugInitialFeed == null &&
+          auth.ytmLikedSongs.isEmpty &&
+          auth.ytmPlaylists.isEmpty &&
+          !auth.isLoading) {
+        Future.microtask(
+          () => auth.refreshYtmLibrary(countryCode: country),
+        );
+      }
       _loadHome();
     }
   }
@@ -370,12 +384,73 @@ class _HomeScreenState extends State<HomeScreen> {
                 else ...[
                   SliverList(
                     delegate: SliverChildListDelegate([
-                      for (final section
-                          in _feed?.sections ?? const <HomeSection>[])
-                        if (section.isQuickPicks)
-                          QuickPicksSection(section: section)
+                      for (int i = 0;
+                          i < (_feed?.sections.length ?? 0);
+                          i++) ...[
+                        if (_feed!.sections[i].isQuickPicks)
+                          QuickPicksSection(section: _feed!.sections[i])
                         else
-                          HomeCarouselSection(section: section),
+                          HomeCarouselSection(section: _feed!.sections[i]),
+                        if (i == 0 &&
+                            _selectedMoodIdx == 0 &&
+                            !auth.isSignedIn &&
+                            !_dismissedSignInBanner)
+                          _GoogleSignInPromptCard(
+                            onSignIn: () async {
+                              final ok = await Navigator.of(context).push<bool>(
+                                MaterialPageRoute(
+                                  builder: (_) => const YtmSignInScreen(),
+                                ),
+                              );
+                              if (ok == true && mounted) {
+                                _loadHome();
+                              }
+                            },
+                            onDismiss: () {
+                              setState(() => _dismissedSignInBanner = true);
+                            },
+                          ),
+                      ],
+                      if ((_feed?.sections.isEmpty ?? true) &&
+                          _selectedMoodIdx == 0 &&
+                          !auth.isSignedIn &&
+                          !_dismissedSignInBanner)
+                        _GoogleSignInPromptCard(
+                          onSignIn: () async {
+                            final ok = await Navigator.of(context).push<bool>(
+                              MaterialPageRoute(
+                                builder: (_) => const YtmSignInScreen(),
+                              ),
+                            );
+                            if (ok == true && mounted) {
+                              _loadHome();
+                            }
+                          },
+                          onDismiss: () {
+                            setState(() => _dismissedSignInBanner = true);
+                          },
+                        ),
+                      if (_selectedMoodIdx == 0 &&
+                          auth.isSignedIn &&
+                          auth.ytmLikedSongs.isNotEmpty)
+                        QuickPicksSection(
+                          section: HomeSection(
+                            title: 'Your YouTube Music Likes',
+                            subtitle: 'PERSONALIZED',
+                            songs: auth.ytmLikedSongs.take(12).toList(),
+                            isQuickPicks: true,
+                          ),
+                        ),
+                      if (_selectedMoodIdx == 0 &&
+                          auth.isSignedIn &&
+                          auth.ytmArtists.isNotEmpty)
+                        HomeCarouselSection(
+                          section: HomeSection(
+                            title: 'Subscribed Artists',
+                            subtitle: 'GOOGLE ACCOUNT',
+                            cards: auth.ytmArtists,
+                          ),
+                        ),
                       if (_selectedMoodIdx == 0 && library.history.isNotEmpty)
                         HomeCarouselSection(
                           section: HomeSection(
@@ -467,6 +542,118 @@ class _CyberBrandEqualizerIcon extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _GoogleSignInPromptCard extends StatelessWidget {
+  final VoidCallback onSignIn;
+  final VoidCallback onDismiss;
+
+  const _GoogleSignInPromptCard({
+    required this.onSignIn,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final glass = DwaniGlassTheme.of(context);
+    final isDark = glass.isDark;
+    return AuroraGlassCard(
+      key: const ValueKey('google_personalized_card'),
+      margin: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+      accentBorderColor: glass.accentPrimary.withValues(alpha: 0.34),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(colors: glass.activePillGradient),
+            ),
+            child: Container(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: isDark
+                    ? glass.sheetBackground
+                    : theme.scaffoldBackgroundColor,
+              ),
+              child: Center(
+                child: Text(
+                  'G',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: glass.accentPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Sign in with Google',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14.5,
+                    color: isDark ? Colors.white : null,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Sign in with your Google account for personalized content.',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: glass.subtleText,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: onSignIn,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                gradient: LinearGradient(colors: glass.activePillGradient),
+              ),
+              child: const Text(
+                'Sign In',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 18,
+              color: glass.subtleText,
+            ),
+            onPressed: onDismiss,
+          ),
+        ],
+      ),
     );
   }
 }

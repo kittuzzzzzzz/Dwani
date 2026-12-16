@@ -1,7 +1,6 @@
 package com.music.dwani.dwani_music
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -10,21 +9,10 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioMixerAttributes
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMetadataRetriever
 import android.media.audiofx.AudioEffect
-import android.media.audiofx.DynamicsProcessing
-import android.media.audiofx.Equalizer
 import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Build
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.CookieManager
 import androidx.core.content.FileProvider
@@ -32,41 +20,28 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 class MainActivity : AudioServiceActivity(), SensorEventListener {
     companion object {
         private const val COOKIE_CHANNEL = "com.music.dwani.dwani_music/ytm_cookies"
-        private const val LOSSLESS_CHANNEL = "com.music.dwani.dwani_music/lossless_audio"
-        private const val CRYSTAL_CLEAR_CHANNEL = "com.music.dwani.dwani_music/crystal_clear_audio"
+        private const val SYSTEM_EQ_CHANNEL = "com.music.dwani.dwani_music/system_eq"
         private const val LIQUID_GLASS_CHANNEL = "com.music.dwani.dwani_music/liquid_glass"
         private const val BACKGROUND_AUDIO_CHANNEL = "com.music.dwani.dwani_music/background_audio"
         private const val SHAKE_CHANNEL = "com.music.dwani.dwani_music/shake_detector"
         private const val VISUALIZER_CHANNEL = "com.music.dwani.dwani_music/visualizer"
         private const val APP_UPDATER_CHANNEL = "com.music.dwani.dwani_music/app_updater"
-        private const val PICK_LOSSLESS_REQUEST = 4201
         private const val EQ_PANEL_REQUEST = 4202
         private const val NOTIFICATION_PERMISSION_REQUEST = 4203
         private const val RECORD_AUDIO_PERMISSION_REQUEST = 4204
     }
 
-    private var pendingPickResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var pendingRecordAudioPermissionResult: MethodChannel.Result? = null
-    private var bitPerfectRequested: Boolean = false
-    private var dynamicsProcessing: DynamicsProcessing? = null
-    private var fallbackEqualizer: Equalizer? = null
-    private var crystalClearSessionId: Int? = null
-    private var crystalClearEnabledState: Boolean = false
-    private var crystalClearEngineName: String = "Standby"
-    private var crystalClearLimiterActive: Boolean = false
-    private var crystalClearBandCount: Int = 0
 
     private var visualizerChannel: MethodChannel? = null
     private var audioVisualizer: Visualizer? = null
@@ -114,49 +89,9 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOSSLESS_CHANNEL)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYSTEM_EQ_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "getOutputCapabilities" -> {
-                        result.success(buildOutputCapabilitiesMap())
-                    }
-                    "applyBitPerfect" -> {
-                        val enabled = call.argument<Boolean>("enabled") ?: false
-                        val preferredSampleRate = call.argument<Int>("preferredSampleRate")
-                        bitPerfectRequested = enabled
-                        configureBitPerfectMixer(enabled, preferredSampleRate)
-                        result.success(buildOutputCapabilitiesMap())
-                    }
-                    "pickLosslessFile" -> {
-                        if (pendingPickResult != null) {
-                            result.error("PICK_IN_PROGRESS", "File picker already open", null)
-                            return@setMethodCallHandler
-                        }
-                        pendingPickResult = result
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "audio/*"
-                            putExtra(
-                                Intent.EXTRA_MIME_TYPES,
-                                arrayOf(
-                                    "audio/flac",
-                                    "audio/x-flac",
-                                    "audio/wav",
-                                    "audio/x-wav",
-                                    "audio/mp4",
-                                    "audio/aac",
-                                    "audio/aiff",
-                                    "audio/x-aiff",
-                                    "audio/ogg",
-                                    "audio/*",
-                                ),
-                            )
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                        }
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(intent, PICK_LOSSLESS_REQUEST)
-                    }
                     "isSystemEqAvailable" -> {
                         val eqIntent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
                         result.success(eqIntent.resolveActivity(packageManager) != null)
@@ -197,36 +132,6 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                             }
                             result.success(mapOf("opened" to openedFallback, "isSystemEq" to false))
                         }
-                    }
-                    else -> result.notImplemented()
-                }
-            }
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CRYSTAL_CLEAR_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "applyCrystalClear" -> {
-                        val enabled = call.argument<Boolean>("enabled") ?: false
-                        val sessionId = call.argument<Int>("audioSessionId") ?: 0
-                        val freqs = call.argument<List<Int>>("bandFrequenciesHz") ?: emptyList()
-                        val gains = call.argument<List<Double>>("bandGainsDb") ?: emptyList()
-                        val limiterEnabled = call.argument<Boolean>("limiterEnabled") ?: true
-                        result.success(
-                            applyCrystalClearDsp(
-                                enabled = enabled,
-                                sessionId = sessionId,
-                                bandFrequenciesHz = freqs,
-                                bandGainsDb = gains,
-                                limiterEnabled = limiterEnabled,
-                            ),
-                        )
-                    }
-                    "getCrystalClearStatus" -> {
-                        result.success(buildCrystalClearStatusMap())
-                    }
-                    "releaseCrystalClear" -> {
-                        releaseCrystalClearEffects()
-                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -515,7 +420,6 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         widgetChannel = null
         unregisterShakeSensor()
         stopNativeVisualizer()
-        releaseCrystalClearEffects()
         spotifySdkBridge?.dispose()
         spotifySdkBridge = null
         super.onDestroy()
@@ -644,423 +548,6 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         super.onActivityResult(requestCode, resultCode, data)
         if (spotifySdkBridge?.handleActivityResult(requestCode, resultCode, data) == true) {
             return
-        }
-        if (requestCode == PICK_LOSSLESS_REQUEST) {
-            val pending = pendingPickResult
-            pendingPickResult = null
-            if (pending == null) return
-            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
-            if (uri == null) {
-                pending.success(null)
-                return
-            }
-            try {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            } catch (_: Throwable) {}
-            pending.success(extractLosslessFileMetadata(uri))
-        }
-    }
-
-    private fun extractLosslessFileMetadata(uri: Uri): Map<String, Any?> {
-        var displayName = "Local Audio"
-        try {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) {
-                            displayName = cursor.getString(idx) ?: displayName
-                        }
-                    }
-                }
-        } catch (_: Throwable) {}
-
-        val fallbackTitle = displayName.substringBeforeLast('.')
-        var title = fallbackTitle
-        var artist = "Local Lossless"
-        var album = ""
-        var durationSeconds = 0
-        var bitrateBps: Int? = null
-        var mimeType = contentResolver.getType(uri) ?: ""
-        var sampleRateHz: Int? = null
-        var channels = 2
-        var bitDepth: Int? = null
-
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(this, uri)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                ?.takeIf { it.isNotBlank() }?.let { title = it }
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                ?.takeIf { it.isNotBlank() }?.let { artist = it }
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                ?.takeIf { it.isNotBlank() }?.let { album = it }
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()?.let { durationSeconds = (it / 1000L).toInt() }
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
-                ?.toIntOrNull()?.let { bitrateBps = it }
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
-                ?.takeIf { it.isNotBlank() }?.let { mimeType = it }
-        } catch (_: Throwable) {
-        } finally {
-            try { retriever.release() } catch (_: Throwable) {}
-        }
-
-        val extractor = MediaExtractor()
-        try {
-            extractor.setDataSource(this, uri, null)
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val trackMime = format.getString(MediaFormat.KEY_MIME) ?: ""
-                if (trackMime.startsWith("audio/")) {
-                    if (mimeType.isBlank()) mimeType = trackMime
-                    if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        sampleRateHz = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    }
-                    if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    }
-                    if (format.containsKey("bits-per-sample")) {
-                        bitDepth = format.getInteger("bits-per-sample")
-                    } else if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                        bitDepth = when (format.getInteger(MediaFormat.KEY_PCM_ENCODING)) {
-                            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
-                            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
-                            else -> 16
-                        }
-                    }
-                    break
-                }
-            }
-        } catch (_: Throwable) {
-        } finally {
-            try { extractor.release() } catch (_: Throwable) {}
-        }
-
-        if (mimeType.isBlank()) {
-            val lowerName = displayName.lowercase()
-            mimeType = when {
-                lowerName.endsWith(".flac") -> "audio/flac"
-                lowerName.endsWith(".wav") -> "audio/wav"
-                lowerName.endsWith(".aiff") || lowerName.endsWith(".aif") -> "audio/aiff"
-                lowerName.endsWith(".m4a") -> "audio/mp4"
-                else -> "audio/*"
-            }
-        }
-
-        return mapOf(
-            "uri" to uri.toString(),
-            "title" to title,
-            "artist" to artist,
-            "album" to album,
-            "durationSeconds" to durationSeconds,
-            "bitrateBps" to bitrateBps,
-            "sampleRateHz" to sampleRateHz,
-            "bitDepth" to bitDepth,
-            "channels" to channels,
-            "mimeType" to mimeType,
-        )
-    }
-
-    private fun musicAudioAttributes(): AudioAttributes {
-        return AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-    }
-
-    private fun selectPrimaryOutputDevice(audioManager: AudioManager): AudioDeviceInfo? {
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val priority = buildList<Int> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                add(AudioDeviceInfo.TYPE_USB_HEADSET)
-            }
-            add(AudioDeviceInfo.TYPE_USB_DEVICE)
-            add(AudioDeviceInfo.TYPE_USB_ACCESSORY)
-            add(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
-            add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(AudioDeviceInfo.TYPE_BLE_HEADSET)
-            }
-            add(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
-            add(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
-        }
-        for (targetType in priority) {
-            val found = outputs.firstOrNull { it.type == targetType }
-            if (found != null) {
-                return found
-            }
-        }
-        return outputs.firstOrNull()
-    }
-
-    private fun configureBitPerfectMixer(enabled: Boolean, preferredSampleRate: Int?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val attrs = musicAudioAttributes()
-            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            for (device in outputs) {
-                if (!enabled) {
-                    try {
-                        audioManager.clearPreferredMixerAttributes(attrs, device)
-                    } catch (_: Throwable) {}
-                } else {
-                    try {
-                        val supported = audioManager.getSupportedMixerAttributes(device)
-                        val bitPerfect = supported.filter {
-                            it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
-                        }
-                        if (bitPerfect.isNotEmpty()) {
-                            val chosen = bitPerfect.firstOrNull {
-                                preferredSampleRate != null && it.format.sampleRate == preferredSampleRate
-                            } ?: bitPerfect.maxByOrNull { it.format.sampleRate }
-                            if (chosen != null) {
-                                audioManager.setPreferredMixerAttributes(attrs, device, chosen)
-                            }
-                        }
-                    } catch (_: Throwable) {}
-                }
-            }
-        } catch (_: Throwable) {}
-    }
-
-    private fun buildOutputCapabilitiesMap(): Map<String, Any> {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val device = selectPrimaryOutputDevice(audioManager)
-
-        val deviceType = when (device?.type) {
-            AudioDeviceInfo.TYPE_USB_DEVICE,
-            AudioDeviceInfo.TYPE_USB_ACCESSORY,
-            -> "usb_dac"
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            -> "wired"
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bluetooth"
-            else -> {
-                val rawType = device?.type
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    rawType == AudioDeviceInfo.TYPE_USB_HEADSET
-                ) {
-                    "usb_dac"
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    rawType == AudioDeviceInfo.TYPE_BLE_HEADSET
-                ) {
-                    "bluetooth"
-                } else {
-                    "speaker"
-                }
-            }
-        }
-
-        val defaultName = when (deviceType) {
-            "usb_dac" -> "USB Hi-Res DAC"
-            "wired" -> "Wired Headphones"
-            "bluetooth" -> "Bluetooth Audio"
-            else -> "Device Speaker"
-        }
-        val productName = device?.productName?.toString()?.trim()
-        val deviceName = if (!productName.isNullOrEmpty() && deviceType != "speaker") {
-            productName
-        } else {
-            defaultName
-        }
-
-        val rates = device?.sampleRates ?: intArrayOf()
-        val maxSampleRate = rates.maxOrNull()?.takeIf { it > 0 } ?: 48000
-
-        val encodings = device?.encodings ?: intArrayOf()
-        val maxBitDepth = when {
-            encodings.contains(AudioFormat.ENCODING_PCM_FLOAT) ||
-                encodings.contains(AudioFormat.ENCODING_PCM_32BIT) -> 32
-            encodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED) -> 24
-            else -> 16
-        }
-
-        var bitPerfectSupported = false
-        var bitPerfectActive = bitPerfectRequested && (deviceType == "usb_dac" || deviceType == "wired")
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && device != null) {
-            try {
-                val supported = audioManager.getSupportedMixerAttributes(device)
-                bitPerfectSupported = supported.any {
-                    it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
-                }
-                val pref = audioManager.getPreferredMixerAttributes(musicAudioAttributes(), device)
-                if (pref != null) {
-                    bitPerfectActive =
-                        pref.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
-                }
-            } catch (_: Throwable) {}
-        }
-
-        return mapOf(
-            "deviceName" to deviceName,
-            "deviceType" to deviceType,
-            "maxSampleRateHz" to maxSampleRate,
-            "maxBitDepth" to maxBitDepth,
-            "bitPerfectSupported" to bitPerfectSupported,
-            "bitPerfectActive" to bitPerfectActive,
-            "isWiredOrUsb" to (deviceType == "usb_dac" || deviceType == "wired"),
-        )
-    }
-
-    private fun buildCrystalClearStatusMap(): Map<String, Any?> {
-        return mapOf(
-            "enabled" to crystalClearEnabledState,
-            "active" to (crystalClearEnabledState && (dynamicsProcessing != null || fallbackEqualizer != null)),
-            "engineName" to crystalClearEngineName,
-            "audioSessionId" to crystalClearSessionId,
-            "limiterActive" to crystalClearLimiterActive,
-        )
-    }
-
-    private fun releaseCrystalClearEffects() {
-        try {
-            dynamicsProcessing?.enabled = false
-            dynamicsProcessing?.release()
-        } catch (_: Throwable) {}
-        dynamicsProcessing = null
-
-        try {
-            fallbackEqualizer?.enabled = false
-            fallbackEqualizer?.release()
-        } catch (_: Throwable) {}
-        fallbackEqualizer = null
-
-        crystalClearSessionId = null
-        crystalClearEnabledState = false
-        crystalClearLimiterActive = false
-        crystalClearBandCount = 0
-        crystalClearEngineName = "Bypassed"
-    }
-
-    private fun applyCrystalClearDsp(
-        enabled: Boolean,
-        sessionId: Int,
-        bandFrequenciesHz: List<Int>,
-        bandGainsDb: List<Double>,
-        limiterEnabled: Boolean,
-    ): Map<String, Any?> {
-        if (!enabled || sessionId <= 0 || bandFrequenciesHz.isEmpty() || bandGainsDb.isEmpty()) {
-            releaseCrystalClearEffects()
-            crystalClearEnabledState = enabled
-            crystalClearEngineName = if (enabled) {
-                "Ready — awaiting active playback session"
-            } else {
-                "Bypassed"
-            }
-            return buildCrystalClearStatusMap()
-        }
-
-        val bandCount = minOf(bandFrequenciesHz.size, bandGainsDb.size)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                val eq = DynamicsProcessing.Eq(true, true, bandCount)
-                for (i in 0 until bandCount) {
-                    val cutoffHz = bandFrequenciesHz[i].toFloat()
-                    val gainDb = bandGainsDb[i].toFloat().coerceIn(-6f, 6f)
-                    eq.setBand(i, DynamicsProcessing.EqBand(true, cutoffHz, gainDb))
-                }
-
-                val canReuse =
-                    dynamicsProcessing != null &&
-                        crystalClearSessionId == sessionId &&
-                        crystalClearBandCount == bandCount &&
-                        crystalClearLimiterActive == limiterEnabled
-
-                if (canReuse) {
-                    dynamicsProcessing?.setPreEqAllChannelsTo(eq)
-                    dynamicsProcessing?.enabled = true
-                } else {
-                    releaseCrystalClearEffects()
-                    val configBuilder = DynamicsProcessing.Config.Builder(
-                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                        1,
-                        true,
-                        bandCount,
-                        false,
-                        0,
-                        false,
-                        0,
-                        limiterEnabled,
-                    ).setPreEqAllChannelsTo(eq)
-
-                    if (limiterEnabled) {
-                        val limiter = DynamicsProcessing.Limiter(
-                            true,
-                            true,
-                            0,
-                            1.0f,
-                            60.0f,
-                            10.0f,
-                            -0.8f,
-                            0.0f,
-                        )
-                        configBuilder.setLimiterAllChannelsTo(limiter)
-                    }
-
-                    val dp = DynamicsProcessing(0, sessionId, configBuilder.build())
-                    dp.enabled = true
-                    dynamicsProcessing = dp
-                }
-
-                crystalClearSessionId = sessionId
-                crystalClearEnabledState = true
-                crystalClearBandCount = bandCount
-                crystalClearLimiterActive = limiterEnabled
-                crystalClearEngineName = if (limiterEnabled) {
-                    "DynamicsProcessing $bandCount-Band + Limiter"
-                } else {
-                    "DynamicsProcessing $bandCount-Band Clarity"
-                }
-                return buildCrystalClearStatusMap()
-            } catch (_: Throwable) {
-                releaseCrystalClearEffects()
-            }
-        }
-
-        // Equalizer fallback
-        try {
-            if (fallbackEqualizer == null || crystalClearSessionId != sessionId) {
-                releaseCrystalClearEffects()
-                fallbackEqualizer = Equalizer(0, sessionId)
-            }
-            val eq = fallbackEqualizer!!
-            val numBands = eq.numberOfBands.toInt()
-            val range = eq.bandLevelRange
-            val minMb = range[0].toInt()
-            val maxMb = range[1].toInt()
-
-            for (b in 0 until numBands) {
-                val band = b.toShort()
-                val centerHz = eq.getCenterFreq(band) / 1000
-                var bestIdx = 0
-                var bestDist = Int.MAX_VALUE
-                for (i in 0 until bandCount) {
-                    val dist = abs(centerHz - bandFrequenciesHz[i])
-                    if (dist < bestDist) {
-                        bestDist = dist
-                        bestIdx = i
-                    }
-                }
-                val targetMb = (bandGainsDb[bestIdx] * 100.0).roundToInt().coerceIn(minMb, maxMb)
-                eq.setBandLevel(band, targetMb.toShort())
-            }
-            eq.enabled = true
-            crystalClearSessionId = sessionId
-            crystalClearEnabledState = true
-            crystalClearLimiterActive = false
-            crystalClearEngineName = "Hardware Equalizer DSP (${numBands}-Band)"
-            return buildCrystalClearStatusMap()
-        } catch (_: Throwable) {
-            releaseCrystalClearEffects()
-            crystalClearEnabledState = true
-            crystalClearEngineName = "DSP unavailable on current output"
-            return buildCrystalClearStatusMap()
         }
     }
 

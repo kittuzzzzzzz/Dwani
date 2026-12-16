@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +8,8 @@ class ArtworkImage extends StatefulWidget {
   final String? previewUrl;
   final List<String> fallbackUrls;
   final double size;
+  final double? width;
+  final double? height;
   final double borderRadius;
   final bool circular;
   final IconData fallbackIcon;
@@ -18,6 +21,8 @@ class ArtworkImage extends StatefulWidget {
     this.previewUrl,
     this.fallbackUrls = const [],
     this.size = 56,
+    this.width,
+    this.height,
     this.borderRadius = 10,
     this.circular = false,
     this.fallbackIcon = Icons.music_note_rounded,
@@ -32,6 +37,7 @@ class ArtworkImage extends StatefulWidget {
   }
 
   static int targetCacheWidth(double size, double dpr) {
+    if (!size.isFinite || size <= 0) return 960;
     return (size * dpr).round().clamp(120, 960);
   }
 
@@ -162,19 +168,41 @@ class _ArtworkImageState extends State<ArtworkImage> {
     }
   }
 
+  double get _effectiveWidth => widget.width ?? widget.size;
+  double get _effectiveHeight => widget.height ?? widget.size;
+
+  Widget _clip(Widget child) {
+    if (widget.circular) {
+      return ClipOval(child: child);
+    }
+    if (widget.borderRadius <= 0) {
+      return ClipRect(child: child);
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(widget.borderRadius),
+      child: child,
+    );
+  }
+
   Widget _buildPlaceholder(ThemeData theme) {
+    final w = _effectiveWidth;
+    final h = _effectiveHeight;
+    final iconBase = (w.isFinite && h.isFinite)
+        ? math.min(w, h).clamp(24.0, 220.0)
+        : widget.size;
     return Container(
-      width: widget.size,
-      height: widget.size,
+      width: w,
+      height: h,
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerHighest,
         shape: widget.circular ? BoxShape.circle : BoxShape.rectangle,
-        borderRadius:
-            widget.circular ? null : BorderRadius.circular(widget.borderRadius),
+        borderRadius: (widget.circular || widget.borderRadius <= 0)
+            ? null
+            : BorderRadius.circular(widget.borderRadius),
       ),
       child: Icon(
         widget.fallbackIcon,
-        size: widget.size * 0.42,
+        size: iconBase * 0.42,
         color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
       ),
     );
@@ -185,6 +213,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
     final theme = Theme.of(context);
     final placeholder = _buildPlaceholder(theme);
     final candidates = _candidates;
+    final w = _effectiveWidth;
+    final h = _effectiveHeight;
 
     if (candidates.isEmpty ||
         _allFailed ||
@@ -192,25 +222,21 @@ class _ArtworkImageState extends State<ArtworkImage> {
       if (widget.previewUrl != null && widget.previewUrl!.isNotEmpty) {
         final previewImg = Image.network(
           widget.previewUrl!,
-          width: widget.size,
-          height: widget.size,
+          width: w,
+          height: h,
           fit: BoxFit.cover,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => placeholder,
         );
-        return widget.circular
-            ? ClipOval(child: previewImg)
-            : ClipRRect(
-                borderRadius: BorderRadius.circular(widget.borderRadius),
-                child: previewImg,
-              );
+        return _clip(previewImg);
       }
       return placeholder;
     }
 
     final activeUrl = candidates[_candidateIndex];
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-    final targetPx = ArtworkImage.targetCacheWidth(widget.size, dpr);
+    final cacheBasis = (w.isFinite && h.isFinite) ? math.max(w, h) : widget.size;
+    final targetPx = ArtworkImage.targetCacheWidth(cacheBasis, dpr);
 
     final hasPreview = widget.previewUrl != null &&
         widget.previewUrl!.isNotEmpty &&
@@ -219,8 +245,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
     final baseLayer = hasPreview
         ? Image.network(
             widget.previewUrl!,
-            width: widget.size,
-            height: widget.size,
+            width: w,
+            height: h,
             fit: BoxFit.cover,
             gaplessPlayback: true,
             filterQuality: FilterQuality.medium,
@@ -230,8 +256,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
 
     final foregroundLayer = Image.network(
       activeUrl,
-      width: widget.size,
-      height: widget.size,
+      width: w,
+      height: h,
       fit: BoxFit.cover,
       filterQuality: widget.filterQuality,
       isAntiAlias: true,
@@ -256,8 +282,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
     );
 
     final layered = SizedBox(
-      width: widget.size,
-      height: widget.size,
+      width: w,
+      height: h,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -267,12 +293,6 @@ class _ArtworkImageState extends State<ArtworkImage> {
       ),
     );
 
-    if (widget.circular) {
-      return ClipOval(child: layered);
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.borderRadius),
-      child: layered,
-    );
+    return _clip(layered);
   }
 }

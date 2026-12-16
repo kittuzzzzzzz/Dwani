@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,6 +24,13 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
   static const MethodChannel _cookieChannel =
       MethodChannel('com.music.dwani.dwani_music/ytm_cookies');
 
+  static const String _androidChromeUserAgent =
+      'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  static const String _iosSafariUserAgent =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) '
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+
   WebViewController? _webController;
   double _progress = 0;
   bool _verifying = false;
@@ -41,8 +50,12 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
   }
 
   void _initWebView() {
+    final ua = defaultTargetPlatform == TargetPlatform.iOS
+        ? _iosSafariUserAgent
+        : _androidChromeUserAgent;
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(ua)
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (progress) {
@@ -50,8 +63,18 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
               setState(() => _progress = progress / 100.0);
             }
           },
+          onUrlChange: (change) async {
+            final url = change.url ?? '';
+            if (url.contains('music.youtube.com') &&
+                !_completed &&
+                !_verifying) {
+              await _tryCaptureCookies(autoTrigger: true);
+            }
+          },
           onPageFinished: (url) async {
-            if (url.contains('music.youtube.com') && !_completed && !_verifying) {
+            if (url.contains('music.youtube.com') &&
+                !_completed &&
+                !_verifying) {
               await _tryCaptureCookies(autoTrigger: true);
             }
           },
@@ -59,6 +82,47 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
       )
       ..loadRequest(Uri.parse(_loginUrl));
     _webController = controller;
+  }
+
+  Future<void> _openInExternalBrowser() async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start(
+          'cmd',
+          ['/c', 'start', '', _loginUrl],
+          mode: ProcessStartMode.detached,
+        );
+      } else if (Platform.isMacOS) {
+        await Process.start(
+          'open',
+          [_loginUrl],
+          mode: ProcessStartMode.detached,
+        );
+      } else if (Platform.isLinux) {
+        await Process.start(
+          'xdg-open',
+          [_loginUrl],
+          mode: ProcessStartMode.detached,
+        );
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Opened Google Sign-In in your browser. Copy your music.youtube.com cookie or cURL after signing in.',
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not open browser automatically.'),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _tryCaptureCookies({bool autoTrigger = false}) async {
@@ -93,7 +157,9 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
         if (ok) {
           _completed = true;
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Signed in to YouTube Music!')),
+            const SnackBar(
+              content: Text('Signed in with Google for personalized content!'),
+            ),
           );
           Navigator.of(context).pop(true);
           return;
@@ -119,63 +185,28 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
   }
 
   Future<void> _showManualCookieDialog() async {
-    final controller = TextEditingController();
-    try {
-      final cookie = await showDialog<String>(
-        context: context,
-        builder: (dCtx) => AlertDialog(
-          title: const Text('Sign in with Cookie'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Paste the Cookie header from a signed-in music.youtube.com session (must include SAPISID):',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                maxLines: 3,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  hintText: 'SAPISID=...; SID=...; ...',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dCtx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dCtx, controller.text.trim()),
-              child: const Text('Sign In'),
-            ),
-          ],
+    final cookie = await showDialog<String>(
+      context: context,
+      builder: (_) => const _ManualCookieDialog(),
+    );
+    if (cookie == null || cookie.isEmpty || !mounted) return;
+    final country = context.read<DwaniSettingsProvider>().countryCode;
+    final ok = await context.read<DwaniAuthProvider>().signInWithCookie(
+          cookie,
+          countryCode: country,
+        );
+    if (!mounted) return;
+    if (ok) {
+      _completed = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Signed in with Google for personalized content!'),
         ),
       );
-      if (cookie == null || cookie.isEmpty || !mounted) return;
-      final country = context.read<DwaniSettingsProvider>().countryCode;
-      final ok = await context.read<DwaniAuthProvider>().signInWithCookie(
-            cookie,
-            countryCode: country,
-          );
-      if (!mounted) return;
-      if (ok) {
-        _completed = true;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Signed in to YouTube Music!')),
-        );
-        Navigator.of(context).pop(true);
-      } else {
-        final err = context.read<DwaniAuthProvider>().error ?? 'Invalid cookie.';
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
-      }
-    } finally {
-      controller.dispose();
+      Navigator.of(context).pop(true);
+    } else {
+      final err = context.read<DwaniAuthProvider>().error ?? 'Invalid cookie.';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
     }
   }
 
@@ -183,13 +214,14 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final glass = DwaniGlassTheme.of(context);
+    final isDark = glass.isDark;
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text('YouTube Music Sign In'),
+        title: const Text('Sign in with Google'),
         actions: [
           IconButton(
-            tooltip: 'Paste Cookie',
+            tooltip: 'Paste Cookie or cURL',
             icon: const Icon(Icons.key_rounded),
             onPressed: _showManualCookieDialog,
           ),
@@ -220,47 +252,225 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
       body: _supportsWebView && _webController != null
           ? WebViewWidget(controller: _webController!)
           : AuroraBackground(
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: AuroraGlassCard(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 64,
-                          height: 64,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: glass.accentPrimary.withValues(alpha: 0.14),
-                            border: Border.all(
-                              color: glass.accentPrimary.withValues(alpha: 0.35),
-                            ),
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: (constraints.maxHeight - 40).clamp(0.0, 9999.0),
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: AuroraGlassCard(
+                          padding: const EdgeInsets.all(20),
+                          accentBorderColor:
+                              glass.accentPrimary.withValues(alpha: 0.30),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 58,
+                                height: 58,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: LinearGradient(
+                                    colors: glass.activePillGradient,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: glass.accentPrimary
+                                          .withValues(alpha: 0.28),
+                                      blurRadius: 16,
+                                    ),
+                                  ],
+                                ),
+                                child: Center(
+                                  child: Container(
+                                    width: 52,
+                                    height: 52,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: isDark
+                                          ? glass.sheetBackground
+                                          : theme.scaffoldBackgroundColor,
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        'G',
+                                        style: TextStyle(
+                                          fontSize: 26,
+                                          fontWeight: FontWeight.w800,
+                                          color: glass.accentPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                'Google Account',
+                                style: theme.textTheme.titleLarge?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  color: isDark ? Colors.white : null,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Sign in with your Google account for personalized content.',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: glass.subtleText,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(14),
+                                  color: (isDark ? Colors.white : Colors.black)
+                                      .withValues(alpha: 0.05),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _BenefitLine(
+                                      icon: Icons.auto_awesome_rounded,
+                                      color: glass.accentPrimary,
+                                      text:
+                                          'Personalized mixes & Listen Again picks',
+                                    ),
+                                    const SizedBox(height: 8),
+                                    _BenefitLine(
+                                      icon: Icons.favorite_rounded,
+                                      color: glass.accentSecondary,
+                                      text:
+                                          'Sync liked songs, playlists & subscribed artists',
+                                    ),
+                                    const SizedBox(height: 8),
+                                    _BenefitLine(
+                                      icon: Icons.public_rounded,
+                                      color: glass.accentTertiary,
+                                      text:
+                                          'Sign in on music.youtube.com, then paste Cookie or Copy as cURL',
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 10,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: _openInExternalBrowser,
+                                    icon:
+                                        const Icon(Icons.open_in_browser_rounded),
+                                    label: const Text('Open in Browser'),
+                                  ),
+                                  FilledButton.icon(
+                                    onPressed: _showManualCookieDialog,
+                                    icon: const Icon(Icons.key_rounded),
+                                    label: const Text('Paste Cookie / cURL'),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
-                          child: Icon(
-                            Icons.account_circle_outlined,
-                            size: 36,
-                            color: glass.accentPrimary,
-                          ),
                         ),
-                        const SizedBox(height: 16),
-                        const Text(
-                          'Embedded WebView sign-in is available on Android & iOS.\nOn desktop, you can sign in by pasting your YouTube Music cookie.',
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 18),
-                        FilledButton.icon(
-                          onPressed: _showManualCookieDialog,
-                          icon: const Icon(Icons.key_rounded),
-                          label: const Text('Paste Cookie'),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
+    );
+  }
+}
+
+class _BenefitLine extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String text;
+
+  const _BenefitLine({
+    required this.icon,
+    required this.color,
+    required this.text,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 17, color: color),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            text,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ManualCookieDialog extends StatefulWidget {
+  const _ManualCookieDialog();
+
+  @override
+  State<_ManualCookieDialog> createState() => _ManualCookieDialogState();
+}
+
+class _ManualCookieDialogState extends State<_ManualCookieDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Sign in with Google Cookie'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Paste your music.youtube.com Cookie header, DevTools "Copy as cURL", JSON cookie export, or cookies.txt (must include SAPISID):',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              maxLines: 3,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'SAPISID=...; SID=...; or curl ...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text.trim()),
+          child: const Text('Sign In'),
+        ),
+      ],
     );
   }
 }

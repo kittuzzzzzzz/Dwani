@@ -6,6 +6,7 @@ import 'package:dwani_music/screens/main_shell.dart';
 import 'package:dwani_music/services/app_update_service.dart';
 import 'package:dwani_music/services/dwani_audio_handler.dart';
 import 'package:dwani_music/services/jiosaavn_service.dart';
+import 'package:dwani_music/services/lossless_module_service.dart';
 import 'package:dwani_music/theme/dwani_theme.dart';
 
 Future<void> main() async {
@@ -23,6 +24,7 @@ Future<void> main() async {
     auth.load(),
     spotify.load(),
     JioSaavnService.instance.loadConfig(),
+    LosslessModuleService.instance.loadConfig(),
     AppUpdateService.instance.loadConfig(),
   ]);
 

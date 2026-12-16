@@ -6,7 +6,6 @@ import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt;
 
 import '../models/music_models.dart';
-import 'lossless_audio_service.dart';
 
 class HomeMoodChip {
   final String label;
@@ -53,6 +52,12 @@ class YtMusicService {
   ];
 
   final http.Client _client;
+
+  @visibleForTesting
+  http.Client? debugClient;
+
+  http.Client get _httpClient => debugClient ?? _client;
+
   final yt.YoutubeExplode _ytExplode = yt.YoutubeExplode();
   final Map<String, _CachedStream> _streamCache = {};
   final Map<String, Future<AudioStreamInfo>> _inflightStreams = {};
@@ -64,39 +69,149 @@ class YtMusicService {
   bool get isSignedIn => extractSapisid(_authCookie) != null;
 
   void setAuthCookie(String? cookie) {
-    final trimmed = cookie?.trim();
-    _authCookie = (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    if (cookie == null || cookie.trim().isEmpty) {
+      _authCookie = null;
+      return;
+    }
+    final normalized = normalizeCookieInput(cookie);
+    _authCookie = normalized.isNotEmpty ? normalized : null;
   }
 
-  static String? extractSapisid(String? cookie) {
-    if (cookie == null || cookie.trim().isEmpty) return null;
-    String? fallback3P;
-    String? fallback1P;
+  /// Normalizes raw cookie strings, `Cookie:` headers, DevTools `Copy as cURL`
+  /// snippets, Cookie-Editor JSON exports, or Netscape `cookies.txt` text into
+  /// a single `key=value; ...` Cookie header string.
+  static String normalizeCookieInput(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+
+    // 1. JSON array export (Cookie-Editor / EditThisCookie)
+    if (trimmed.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          final pairs = <String>[];
+          for (final item in decoded) {
+            if (item is Map) {
+              final name = (item['name'] ?? '').toString().trim();
+              final value = (item['value'] ?? '').toString().trim();
+              if (name.isNotEmpty && value.isNotEmpty) {
+                pairs.add('$name=$value');
+              }
+            }
+          }
+          if (pairs.isNotEmpty) return pairs.join('; ');
+        }
+      } catch (_) {}
+    }
+
+    // 2. Chrome/Edge DevTools "Copy as cURL" (-H 'cookie: ...' or -b '...')
+    if (trimmed.toLowerCase().startsWith('curl ') ||
+        trimmed.toLowerCase().contains(' -h ') ||
+        trimmed.toLowerCase().contains(' --header ')) {
+      final headerCookieRegex = RegExp(
+        r"""(?:--header|-H)\s+['"]cookie:\s*([^'"]+)['"]""",
+        caseSensitive: false,
+      );
+      final hMatch = headerCookieRegex.firstMatch(trimmed);
+      if (hMatch != null && (hMatch.group(1)?.trim().isNotEmpty ?? false)) {
+        return hMatch.group(1)!.trim();
+      }
+      final bFlagRegex = RegExp(
+        r"""(?:--cookie|-b)\s+['"]([^'"]+)['"]""",
+        caseSensitive: false,
+      );
+      final bMatch = bFlagRegex.firstMatch(trimmed);
+      if (bMatch != null && (bMatch.group(1)?.trim().isNotEmpty ?? false)) {
+        return bMatch.group(1)!.trim();
+      }
+    }
+
+    // 3. Netscape cookies.txt tab-separated lines
+    final lines = trimmed.split(RegExp(r'\r?\n'));
+    if (lines.length > 1 && lines.any((l) => l.contains('\t'))) {
+      final pairs = <String>[];
+      for (final line in lines) {
+        final t = line.trim();
+        if (t.isEmpty || t.startsWith('#')) continue;
+        final cols = t.split('\t');
+        if (cols.length >= 7) {
+          final name = cols[5].trim();
+          final value = cols[6].trim();
+          if (name.isNotEmpty && value.isNotEmpty) {
+            pairs.add('$name=$value');
+          }
+        }
+      }
+      if (pairs.isNotEmpty) return pairs.join('; ');
+    }
+
+    // 4. Plain Cookie header (strip optional "Cookie:" prefix / quotes)
+    var out = trimmed.replaceAll(RegExp(r'[\r\n]+'), '; ');
+    if (out.toLowerCase().startsWith('cookie:')) {
+      out = out.substring(7).trim();
+    }
+    if ((out.startsWith('"') && out.endsWith('"')) ||
+        (out.startsWith("'") && out.endsWith("'"))) {
+      out = out.substring(1, out.length - 1).trim();
+    }
+    return out;
+  }
+
+  static Map<String, String> _parseCookiePairs(String? cookie) {
+    final map = <String, String>{};
+    if (cookie == null || cookie.trim().isEmpty) return map;
     for (final part in cookie.split(';')) {
       final trimmed = part.trim();
       final idx = trimmed.indexOf('=');
       if (idx <= 0) continue;
       final key = trimmed.substring(0, idx).trim();
       final val = trimmed.substring(idx + 1).trim();
-      if (val.isEmpty) continue;
-      if (key == 'SAPISID') return val;
-      if (key == '__Secure-3PAPISID') fallback3P = val;
-      if (key == '__Secure-1PAPISID') fallback1P = val;
+      if (key.isNotEmpty && val.isNotEmpty) {
+        map[key] = val;
+      }
     }
-    return fallback3P ?? fallback1P;
+    return map;
+  }
+
+  static String? extractSapisid(String? cookie) {
+    final normalized = cookie == null ? null : normalizeCookieInput(cookie);
+    final pairs = _parseCookiePairs(normalized);
+    if (pairs.isEmpty) return null;
+    return pairs['SAPISID'] ??
+        pairs['__Secure-3PAPISID'] ??
+        pairs['__Secure-1PAPISID'];
   }
 
   Map<String, String> _authHeaders() {
     final cookie = _authCookie;
-    final sapisid = extractSapisid(cookie);
-    if (cookie == null || sapisid == null) return const {};
+    if (cookie == null) return const {};
+    final pairs = _parseCookiePairs(cookie);
+    final sapisid = pairs['SAPISID'] ??
+        pairs['__Secure-3PAPISID'] ??
+        pairs['__Secure-1PAPISID'];
+    if (sapisid == null) return const {};
+
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final hash = sha1
-        .convert(utf8.encode('$ts $sapisid https://music.youtube.com'))
-        .toString();
+    String buildHash(String scheme, String secret) {
+      final digest = sha1
+          .convert(utf8.encode('$ts $secret https://music.youtube.com'))
+          .toString();
+      return '$scheme ${ts}_$digest';
+    }
+
+    final authParts = <String>[buildHash('SAPISIDHASH', sapisid)];
+    final p1 = pairs['__Secure-1PAPISID'];
+    if (p1 != null) {
+      authParts.add(buildHash('SAPISID1PHASH', p1));
+    }
+    final p3 = pairs['__Secure-3PAPISID'];
+    if (p3 != null) {
+      authParts.add(buildHash('SAPISID3PHASH', p3));
+    }
+
     return {
       'Cookie': cookie,
-      'Authorization': 'SAPISIDHASH ${ts}_$hash',
+      'Authorization': authParts.join(' '),
       'X-Origin': 'https://music.youtube.com',
       'X-Goog-AuthUser': '0',
     };
@@ -122,7 +237,7 @@ class YtMusicService {
       ...body,
     };
 
-    final response = await _client
+    final response = await _httpClient
         .post(
           uri,
           headers: {
@@ -158,10 +273,11 @@ class YtMusicService {
       final header = act['openPopupAction']?['popup']?['multiPageMenuRenderer']
           ?['header']?['activeAccountHeaderRenderer'] as Map<String, dynamic>?;
       if (header == null) continue;
-      final name = _runsText(header['accountName']);
-      final handle = _runsText(header['channelHandle']).isNotEmpty
-          ? _runsText(header['channelHandle'])
-          : _runsText(header['email']);
+      final rawName = _runsText(header['accountName']);
+      final email = _runsText(header['email']);
+      final channelHandle = _runsText(header['channelHandle']);
+      final handle = channelHandle.isNotEmpty ? channelHandle : email;
+      final name = rawName.isNotEmpty ? rawName : email;
       final avatarUrl = _bestThumbnail(header['accountPhoto']);
       if (name.isNotEmpty) {
         return YtmAccountInfo(
@@ -363,9 +479,13 @@ class YtMusicService {
     for (final item in contents) {
       if (item is! Map<String, dynamic>) continue;
 
-      final shelf = item['musicCarouselShelfRenderer'] as Map<String, dynamic>?;
+      final shelf =
+          (item['musicCarouselShelfRenderer'] ??
+                  item['musicImmersiveCarouselShelfRenderer'])
+              as Map<String, dynamic>?;
       if (shelf != null) {
-        final header = shelf['header']?['musicCarouselShelfBasicHeaderRenderer']
+        final header = (shelf['header']?['musicCarouselShelfBasicHeaderRenderer'] ??
+                shelf['header']?['musicImmersiveCarouselShelfRenderer'])
             as Map<String, dynamic>?;
         final title = _runsText(header?['title']);
         final strapline = _runsText(header?['strapline']);
@@ -1138,10 +1258,11 @@ class YtMusicService {
   Future<AudioStreamInfo> getAudioStreamInfo(
     String videoId, {
     AudioQualityTier quality = AudioQualityTier.lossless,
+    AudioFormatPreference format = AudioFormatPreference.auto,
     bool forceRefresh = false,
     Set<String> excludeClients = const {},
   }) async {
-    final cacheKey = '${videoId}_${quality.name}';
+    final cacheKey = '${videoId}_${quality.name}_${format.name}';
     if (!forceRefresh && excludeClients.isEmpty) {
       final cached = _streamCache[cacheKey];
       if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
@@ -1157,6 +1278,7 @@ class YtMusicService {
       videoId,
       cacheKey: cacheKey,
       quality: quality,
+      format: format,
       excludeClients: excludeClients,
     );
     if (!forceRefresh && excludeClients.isEmpty) {
@@ -1176,6 +1298,7 @@ class YtMusicService {
     String videoId, {
     required String cacheKey,
     required AudioQualityTier quality,
+    required AudioFormatPreference format,
     required Set<String> excludeClients,
   }) async {
 
@@ -1277,6 +1400,8 @@ class YtMusicService {
       ),
     ];
 
+    final pendingHls = <({String tag, String userAgent, String hlsUrl})>[];
+
     for (final spec in playerClients) {
       if (excludeClients.contains(spec.tag)) continue;
       try {
@@ -1289,6 +1414,14 @@ class YtMusicService {
           visitorData: spec.includeVisitor ? visitorData : null,
           sendAuth: spec.sendAuth,
           quality: quality,
+          format: format,
+          onHlsUrl: (hlsUrl) {
+            pendingHls.add((
+              tag: spec.tag,
+              userAgent: spec.userAgent,
+              hlsUrl: hlsUrl,
+            ));
+          },
         );
         if (info != null) {
           _streamCache[cacheKey] = _CachedStream(
@@ -1334,6 +1467,7 @@ class YtMusicService {
       ),
     ];
 
+    final pendingExplodeHls = <AudioStreamInfo>[];
     for (final spec in explodeClients) {
       if (excludeClients.contains(spec.tag)) continue;
       try {
@@ -1350,6 +1484,31 @@ class YtMusicService {
           audioStreams.sort((a, b) {
             final aBps = a.bitrate.bitsPerSecond;
             final bBps = b.bitrate.bitsPerSecond;
+            final aIsAac = _isAacMimeOrCodec(a.codec.mimeType, a.codec.subtype);
+            final bIsAac = _isAacMimeOrCodec(b.codec.mimeType, b.codec.subtype);
+            final aIsOpus = _isOpusMimeOrCodec(a.codec.mimeType, a.codec.subtype);
+            final bIsOpus = _isOpusMimeOrCodec(b.codec.mimeType, b.codec.subtype);
+            final aIsFlac = _isFlacMimeOrCodec(a.codec.mimeType, a.codec.subtype);
+            final bIsFlac = _isFlacMimeOrCodec(b.codec.mimeType, b.codec.subtype);
+            final aIsAlac = _isAlacMimeOrCodec(a.codec.mimeType, a.codec.subtype);
+            final bIsAlac = _isAlacMimeOrCodec(b.codec.mimeType, b.codec.subtype);
+            final aIsWav = _isWavMimeOrCodec(a.codec.mimeType, a.codec.subtype);
+            final bIsWav = _isWavMimeOrCodec(b.codec.mimeType, b.codec.subtype);
+            if (format == AudioFormatPreference.aac && aIsAac != bIsAac) {
+              return aIsAac ? -1 : 1;
+            }
+            if (format == AudioFormatPreference.opus && aIsOpus != bIsOpus) {
+              return aIsOpus ? -1 : 1;
+            }
+            if (format == AudioFormatPreference.flac && aIsFlac != bIsFlac) {
+              return aIsFlac ? -1 : 1;
+            }
+            if (format == AudioFormatPreference.alac && aIsAlac != bIsAlac) {
+              return aIsAlac ? -1 : 1;
+            }
+            if (format == AudioFormatPreference.wav && aIsWav != bIsWav) {
+              return aIsWav ? -1 : 1;
+            }
             if (quality == AudioQualityTier.standard) {
               final aDist = (aBps - 128000).abs();
               final bDist = (bBps - 128000).abs();
@@ -1362,7 +1521,9 @@ class YtMusicService {
             if (aPrefMp4 != bPrefMp4) return bPrefMp4.compareTo(aPrefMp4);
             return bBps.compareTo(aBps);
           });
-          for (final s in audioStreams.take(2)) {
+          for (final s in audioStreams.take(
+            format == AudioFormatPreference.auto ? 2 : 3,
+          )) {
             final url = s.url.toString();
             final status = await _probeStreamStatus(
               url,
@@ -1390,20 +1551,41 @@ class YtMusicService {
           }
         }
         if (manifest.hls.isNotEmpty) {
-          final hlsUrl = manifest.hls.first.url.toString();
-          final info = AudioStreamInfo(
-            url: hlsUrl,
-            headers: {'User-Agent': spec.userAgent},
-            mimeType: 'application/x-mpegURL',
-            clientTag: spec.tag,
+          pendingExplodeHls.add(
+            AudioStreamInfo(
+              url: manifest.hls.first.url.toString(),
+              headers: {'User-Agent': spec.userAgent},
+              mimeType: 'application/x-mpegURL',
+              clientTag: spec.tag,
+            ),
           );
-          _streamCache[cacheKey] = _CachedStream(
-            info: info,
-            expiresAt: DateTime.now().add(const Duration(minutes: 30)),
-          );
-          return info;
         }
       } catch (_) {}
+    }
+
+    // Only fall back to HLS playlists if no client produced a working direct stream.
+    for (final hlsEntry in pendingHls) {
+      final info = await _resolveHlsStreamInfo(
+        hlsUrl: hlsEntry.hlsUrl,
+        clientTag: hlsEntry.tag,
+        userAgent: hlsEntry.userAgent,
+        quality: quality,
+      );
+      if (info != null) {
+        _streamCache[cacheKey] = _CachedStream(
+          info: info,
+          expiresAt: DateTime.now().add(const Duration(minutes: 30)),
+        );
+        return info;
+      }
+    }
+    if (pendingExplodeHls.isNotEmpty) {
+      final info = pendingExplodeHls.first;
+      _streamCache[cacheKey] = _CachedStream(
+        info: info,
+        expiresAt: DateTime.now().add(const Duration(minutes: 30)),
+      );
+      return info;
     }
 
     throw Exception('No playable audio stream found for $videoId');
@@ -1418,6 +1600,8 @@ class YtMusicService {
     String? visitorData,
     bool sendAuth = false,
     AudioQualityTier quality = AudioQualityTier.lossless,
+    AudioFormatPreference format = AudioFormatPreference.auto,
+    void Function(String hlsUrl)? onHlsUrl,
   }) async {
     final headers = <String, String>{
       'Content-Type': 'application/json',
@@ -1473,6 +1657,11 @@ class YtMusicService {
         final isSurround =
             mime.contains('ac-3') || mime.contains('ec-3') || mime.contains('dtse');
         final isMp4 = mime.startsWith('audio/mp4');
+        final isAac = _isAacMimeOrCodec(mime, null);
+        final isOpus = _isOpusMimeOrCodec(mime, null);
+        final isFlac = _isFlacMimeOrCodec(mime, null);
+        final isAlac = _isAlacMimeOrCodec(mime, null);
+        final isWav = _isWavMimeOrCodec(mime, null);
         final bitrate = (f['bitrate'] as num?)?.toInt() ?? 0;
         final sampleRate =
             int.tryParse((f['audioSampleRate'] ?? '').toString()) ?? 0;
@@ -1480,13 +1669,25 @@ class YtMusicService {
         var s = 0;
         if (!isSurround) s += 10000000;
         if (!isDrc) s += 2000000;
+        if (format == AudioFormatPreference.aac && isAac) s += 5000000;
+        if (format == AudioFormatPreference.opus && isOpus) s += 5000000;
+        if (format == AudioFormatPreference.flac && isFlac) s += 5000000;
+        if (format == AudioFormatPreference.alac && isAlac) s += 5000000;
+        if (format == AudioFormatPreference.wav && isWav) s += 5000000;
         if (quality == AudioQualityTier.standard) {
-          if (isMp4 && bitrate >= 96000 && bitrate <= 160000) s += 1500000;
+          if (format == AudioFormatPreference.auto &&
+              isMp4 &&
+              bitrate >= 96000 &&
+              bitrate <= 160000) {
+            s += 1500000;
+          }
           s -= (bitrate - 128000).abs();
           return s;
         }
         if (qualityLabel == 'AUDIO_QUALITY_HIGH') s += 1500000;
-        if (isMp4 && bitrate >= 96000) s += 1000000;
+        if (format == AudioFormatPreference.auto && isMp4 && bitrate >= 96000) {
+          s += 1000000;
+        }
         if (sampleRate >= 48000) s += 200000;
         s += bitrate;
         return s;
@@ -1495,7 +1696,9 @@ class YtMusicService {
       return score(b).compareTo(score(a));
     });
 
-    for (final candidate in audioCandidates.take(3)) {
+    for (final candidate in audioCandidates.take(
+      format == AudioFormatPreference.auto ? 3 : 4,
+    )) {
       final url = candidate['url'] as String;
       final contentLength =
           int.tryParse((candidate['contentLength'] ?? '').toString());
@@ -1528,38 +1731,99 @@ class YtMusicService {
 
     final hls = streamingData['hlsManifestUrl'] as String?;
     if (hls != null && hls.isNotEmpty) {
-      try {
-        final hlsResp = await _client
-            .get(Uri.parse(hls), headers: {'User-Agent': userAgent})
-            .timeout(const Duration(seconds: 4));
-        if (hlsResp.statusCode == 200) {
-          final audioHlsUrl = _extractBestAudioHlsUri(
-            hlsResp.body,
-            preferStandard: quality == AudioQualityTier.standard,
-          );
-          if (audioHlsUrl != null) {
-            final mediaResp = await _client
-                .get(Uri.parse(audioHlsUrl), headers: {'User-Agent': userAgent})
-                .timeout(const Duration(seconds: 4));
-            if (mediaResp.statusCode == 200) {
-              return AudioStreamInfo(
-                url: audioHlsUrl,
-                headers: {'User-Agent': userAgent},
-                mimeType: 'application/x-mpegURL',
-                clientTag: clientTag,
-              );
-            }
-          }
-          return AudioStreamInfo(
-            url: hls,
-            headers: {'User-Agent': userAgent},
-            mimeType: 'application/x-mpegURL',
-            clientTag: clientTag,
-          );
-        }
-      } catch (_) {}
+      if (onHlsUrl != null) {
+        onHlsUrl(hls);
+        return null;
+      }
+      return _resolveHlsStreamInfo(
+        hlsUrl: hls,
+        clientTag: clientTag,
+        userAgent: userAgent,
+        quality: quality,
+      );
     }
 
+    return null;
+  }
+
+  static bool _isAacMimeOrCodec(String? mimeType, String? codec) {
+    final mime = (mimeType ?? '').toLowerCase();
+    final rawCodec = (codec ?? '').toLowerCase();
+    if (mime.contains('alac') || rawCodec.contains('alac')) return false;
+    return mime.startsWith('audio/mp4') ||
+        mime.contains('aac') ||
+        mime.contains('mp4a') ||
+        rawCodec.contains('mp4a') ||
+        rawCodec.contains('aac');
+  }
+
+  static bool _isOpusMimeOrCodec(String? mimeType, String? codec) {
+    final mime = (mimeType ?? '').toLowerCase();
+    final rawCodec = (codec ?? '').toLowerCase();
+    return mime.contains('opus') ||
+        mime.startsWith('audio/webm') ||
+        rawCodec.contains('opus');
+  }
+
+  static bool _isFlacMimeOrCodec(String? mimeType, String? codec) {
+    final mime = (mimeType ?? '').toLowerCase();
+    final rawCodec = (codec ?? '').toLowerCase();
+    return mime.contains('flac') || rawCodec.contains('flac');
+  }
+
+  static bool _isAlacMimeOrCodec(String? mimeType, String? codec) {
+    final mime = (mimeType ?? '').toLowerCase();
+    final rawCodec = (codec ?? '').toLowerCase();
+    return mime.contains('alac') || rawCodec.contains('alac');
+  }
+
+  static bool _isWavMimeOrCodec(String? mimeType, String? codec) {
+    final mime = (mimeType ?? '').toLowerCase();
+    final rawCodec = (codec ?? '').toLowerCase();
+    return mime.contains('wav') ||
+        mime.contains('pcm') ||
+        rawCodec.contains('pcm');
+  }
+
+  Future<AudioStreamInfo?> _resolveHlsStreamInfo({
+    required String hlsUrl,
+    required String clientTag,
+    required String userAgent,
+    required AudioQualityTier quality,
+  }) async {
+    try {
+      final hlsResp = await _client
+          .get(Uri.parse(hlsUrl), headers: {'User-Agent': userAgent})
+          .timeout(const Duration(seconds: 4));
+      if (hlsResp.statusCode == 200) {
+        final rawAudioHlsUrl = _extractBestAudioHlsUri(
+          hlsResp.body,
+          preferStandard: quality == AudioQualityTier.standard,
+        );
+        final audioHlsUrl = rawAudioHlsUrl != null
+            ? Uri.parse(hlsUrl).resolve(rawAudioHlsUrl).toString()
+            : null;
+        if (audioHlsUrl != null) {
+          final mediaResp = await _client
+              .get(Uri.parse(audioHlsUrl), headers: {'User-Agent': userAgent})
+              .timeout(const Duration(seconds: 4));
+          if (mediaResp.statusCode == 200) {
+            return AudioStreamInfo(
+              url: audioHlsUrl,
+              headers: {'User-Agent': userAgent},
+              mimeType: 'application/x-mpegURL',
+              clientTag: clientTag,
+            );
+          }
+        }
+        return AudioStreamInfo(
+          url: hlsUrl,
+          headers: {'User-Agent': userAgent},
+          mimeType: 'application/x-mpegURL',
+          clientTag: clientTag,
+        );
+      }
+    } catch (_) {}
     return null;
   }
 
@@ -1854,6 +2118,7 @@ class AudioStreamInfo {
   final String? mimeType;
   final int? bitrateBps;
   final int? sampleRateHz;
+  final int? bitDepth;
   final int? channels;
   final String? codec;
   final String? clientTag;
@@ -1865,6 +2130,7 @@ class AudioStreamInfo {
     this.mimeType,
     this.bitrateBps,
     this.sampleRateHz,
+    this.bitDepth,
     this.channels,
     this.codec,
     this.clientTag,
@@ -1878,6 +2144,7 @@ class AudioStreamInfo {
       mimeType: mimeType,
       bitrateBps: bitrateBps,
       sampleRateHz: sampleRateHz,
+      bitDepth: bitDepth,
       channels: channels,
       codec: codec,
       clientTag: clientTag,

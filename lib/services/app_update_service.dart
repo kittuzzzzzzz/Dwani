@@ -34,8 +34,8 @@ class AppVersionInfo {
   final List<String> supportedAbis;
 
   const AppVersionInfo({
-    this.versionName = '1.0.0',
-    this.buildNumber = 1,
+    this.versionName = '1.0.1',
+    this.buildNumber = 2,
     this.packageName = 'com.music.dwani.dwani_music',
     this.supportedAbis = const [],
   });
@@ -394,8 +394,8 @@ class AppUpdateService extends ChangeNotifier {
           _currentVersion = AppVersionInfo(
             versionName: (raw['versionName'] as String?)?.trim().isNotEmpty == true
                 ? (raw['versionName'] as String).trim()
-                : '1.0.0',
-            buildNumber: (raw['versionCode'] as num?)?.toInt() ?? 1,
+                : '1.0.1',
+            buildNumber: (raw['versionCode'] as num?)?.toInt() ?? 2,
             packageName: (raw['packageName'] as String?) ??
                 'com.music.dwani.dwani_music',
             supportedAbis: abis,

@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
 import 'jiosaavn_service.dart';
-import 'lossless_audio_service.dart';
+import 'lossless_module_service.dart';
 import 'ytmusic_service.dart';
 
 class DownloadedSong {
@@ -20,6 +20,7 @@ class DownloadedSong {
   final String? codec;
   final int? bitrateBps;
   final int? sampleRateHz;
+  final int? bitDepth;
   final int? channels;
   final int downloadedAtMs;
 
@@ -31,6 +32,7 @@ class DownloadedSong {
     this.codec,
     this.bitrateBps,
     this.sampleRateHz,
+    this.bitDepth,
     this.channels,
     required this.downloadedAtMs,
   });
@@ -58,6 +60,7 @@ class DownloadedSong {
         'codec': codec,
         'bitrateBps': bitrateBps,
         'sampleRateHz': sampleRateHz,
+        'bitDepth': bitDepth,
         'channels': channels,
         'downloadedAtMs': downloadedAtMs,
       };
@@ -70,6 +73,7 @@ class DownloadedSong {
         codec: json['codec'] as String?,
         bitrateBps: (json['bitrateBps'] as num?)?.toInt(),
         sampleRateHz: (json['sampleRateHz'] as num?)?.toInt(),
+        bitDepth: (json['bitDepth'] as num?)?.toInt(),
         channels: (json['channels'] as num?)?.toInt(),
         downloadedAtMs: (json['downloadedAtMs'] as num?)?.toInt() ?? 0,
       );
@@ -176,9 +180,20 @@ class DownloadService {
   Future<AudioStreamInfo> _resolveStream(
     SongItem song,
     AudioQualityTier quality,
+    AudioFormatPreference format,
   ) async {
     if (debugStreamResolver != null) {
       return debugStreamResolver!(song, quality);
+    }
+    if (LosslessModuleService.instance.isConfigured) {
+      final moduleStream = await LosslessModuleService.instance.resolveStream(
+        song,
+        quality: quality,
+        format: format,
+      );
+      if (moduleStream != null) {
+        return moduleStream;
+      }
     }
     if (JioSaavnService.isSaavnSongId(song.videoId)) {
       try {
@@ -196,6 +211,7 @@ class DownloadService {
           return YtMusicService.instance.getAudioStreamInfo(
             ytResults.songs.first.videoId,
             quality: quality,
+            format: format,
           );
         }
         rethrow;
@@ -205,6 +221,7 @@ class DownloadService {
       return await YtMusicService.instance.getAudioStreamInfo(
         song.videoId,
         quality: quality,
+        format: format,
       );
     } catch (_) {
       final query = '${song.title} ${song.artistText}'.trim();
@@ -224,12 +241,19 @@ class DownloadService {
 
   static String _extensionFor(AudioStreamInfo info) {
     final mime = (info.mimeType ?? '').toLowerCase();
+    final codec = (info.codec ?? '').toLowerCase();
     if (mime.contains('webm')) return 'webm';
     if (mime.contains('ogg') || mime.contains('opus')) return 'ogg';
     if (mime.contains('mpeg') || mime.contains('mp3')) return 'mp3';
-    if (mime.contains('flac')) return 'flac';
-    if (mime.contains('wav')) return 'wav';
-    if (mime.contains('mp4') || mime.contains('m4a') || mime.contains('aac')) {
+    if (mime.contains('flac') || codec.contains('flac')) return 'flac';
+    if (mime.contains('wav') || mime.contains('pcm') || codec.contains('pcm')) {
+      return 'wav';
+    }
+    if (mime.contains('alac') ||
+        codec.contains('alac') ||
+        mime.contains('mp4') ||
+        mime.contains('m4a') ||
+        mime.contains('aac')) {
       return 'm4a';
     }
     final path = Uri.tryParse(info.url)?.path.toLowerCase() ?? '';
@@ -247,6 +271,7 @@ class DownloadService {
   Future<DownloadedSong> downloadSong(
     SongItem song, {
     AudioQualityTier quality = AudioQualityTier.lossless,
+    AudioFormatPreference format = AudioFormatPreference.auto,
     void Function(double progress)? onProgress,
   }) {
     final existingFuture = _inFlight[song.videoId];
@@ -255,6 +280,7 @@ class DownloadService {
     final future = _performDownload(
       song,
       quality: quality,
+      format: format,
       onProgress: onProgress,
     );
     _inFlight[song.videoId] = future;
@@ -274,6 +300,7 @@ class DownloadService {
   Future<DownloadedSong> _performDownload(
     SongItem song, {
     required AudioQualityTier quality,
+    required AudioFormatPreference format,
     void Function(double progress)? onProgress,
   }) async {
     _progress[song.videoId] = 0.0;
@@ -281,7 +308,7 @@ class DownloadService {
 
     File? partFile;
     try {
-      final info = await _resolveStream(song, quality);
+      final info = await _resolveStream(song, quality, format);
       final dir = await _resolveDownloadDirectory();
       final ext = _extensionFor(info);
       final stem = _safeFileStem(song.videoId);
@@ -377,6 +404,7 @@ class DownloadService {
         codec: info.codec,
         bitrateBps: info.bitrateBps,
         sampleRateHz: info.sampleRateHz,
+        bitDepth: info.bitDepth,
         channels: info.channels,
         downloadedAtMs: DateTime.now().millisecondsSinceEpoch,
       );

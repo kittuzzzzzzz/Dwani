@@ -15,8 +15,7 @@ import '../theme/dwani_theme.dart';
 import '../widgets/app_update_sheet.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
-import '../widgets/crystal_clear_sheet.dart';
-import '../widgets/lossless_audio_sheet.dart';
+import '../widgets/lossless_module_dialog.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/section_widgets.dart';
 import '../widgets/song_tile.dart';
@@ -812,6 +811,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final showAccount = _matchesQuery([
       'YouTube Music',
+      'Google',
+      'Personalized',
       'Spotify',
       'JioSaavn',
       'Account',
@@ -828,7 +829,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Audio',
       'Quality',
       'Lossless',
-      'Crystal Clear',
+      'Hi-Res',
+      'FLAC',
+      'ALAC',
+      'WAV',
+      'Module',
       'Equalizer',
     ]);
     final showAppearance = _matchesQuery([
@@ -1057,7 +1062,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                                   true
                                               ? '${auth.account!.handle} • YouTube Music'
                                               : 'YouTube Music Connected')
-                                          : 'Hi-Res Music • Sign in to sync',
+                                          : 'Sign in with your Google account for personalized content',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style:
@@ -1139,12 +1144,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             children: [
                               _SettingsGlassRow(
                                 isDark: isDark,
-                                title: 'Spotify Android SDK',
+                                title: 'Google Account',
+                                subtitle: auth.isSignedIn
+                                    ? '${auth.account?.name ?? 'Connected'}${auth.account?.handle.isNotEmpty == true ? ' • ${auth.account!.handle}' : ''} • Personalized content active'
+                                    : 'Sign in with your Google account for personalized content.',
+                                trailingValue: auth.isSignedIn
+                                    ? (auth.isLoading ? 'Syncing…' : 'Synced')
+                                    : 'Connect',
+                                showChevron: true,
+                                onTap: () async {
+                                  if (!auth.isSignedIn) {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => const YtmSignInScreen(),
+                                      ),
+                                    );
+                                  } else {
+                                    await auth.refreshYtmLibrary(
+                                      countryCode: settings.countryCode,
+                                    );
+                                    messenger.showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Synced Google account library & personalized content',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Spotify',
                                 subtitle: spotify?.isConnected == true
                                     ? 'App Remote connected'
                                     : spotify?.isSignedIn == true
-                                        ? 'Signed in • ${spotify?.profile?.displayName ?? 'Spotify'}'
-                                        : 'Configure Client ID, Auth & App Remote',
+                                        ? '${spotify?.profile?.displayName ?? 'Spotify'} • ${spotify?.playlists.length ?? 0} playlists • ${spotify?.savedTracks.length ?? 0} liked'
+                                        : 'Connect your account to play your playlists and Liked Songs',
                                 trailingValue:
                                     spotify?.isConnected == true ? 'Connected' : null,
                                 showChevron: true,
@@ -1275,37 +1312,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             children: [
                               _SettingsGlassRow(
                                 isDark: isDark,
-                                title: 'Lossless Audio Service',
-                                subtitle:
-                                    '${settings.outputCapabilities.deviceName} (${settings.outputCapabilities.formattedMaxSpec})',
+                                title: 'Streaming Audio Quality',
+                                subtitle: settings.audioQuality.description,
                                 trailingValue: settings.audioQuality.label,
-                                trailing: Switch(
-                                  value: settings.losslessDirectMode,
-                                  activeThumbColor: Colors.white,
-                                  activeTrackColor: glass.accentPrimary,
-                                  onChanged: (val) =>
-                                      settings.setLosslessDirectMode(val),
+                                showChevron: true,
+                                onTap: () => _showAudioQualityPickerSheet(
+                                  context,
+                                  settings,
                                 ),
-                                onTap: () => showLosslessAudioSheet(context),
                               ),
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(
                                 isDark: isDark,
-                                title: 'Crystal Clear Audio Service',
-                                subtitle: settings.losslessDirectMode
-                                    ? 'Paused while Bit-Perfect Direct Path is active'
-                                    : settings.crystalClearEnabled
-                                        ? '${settings.crystalClearPreset.label} • ${(settings.crystalClearLevel * 100).round()}% boost'
-                                        : 'Off — tap to tune vocal clarity DSP',
-                                trailing: Switch(
-                                  value: settings.crystalClearEnabled,
-                                  activeThumbColor: Colors.white,
-                                  activeTrackColor: glass.accentPrimary,
-                                  onChanged: (val) =>
-                                      settings.setCrystalClearEnabled(val),
+                                title: 'Audio Format',
+                                subtitle: settings.audioFormat.description,
+                                trailingValue: settings.audioFormat.label,
+                              ),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: AudioFormatPreference.values
+                                        .map(
+                                          (fmt) => ChoiceChip(
+                                            label: Text(fmt.label),
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            selected:
+                                                settings.audioFormat == fmt,
+                                            onSelected: (_) =>
+                                                settings.setAudioFormat(fmt),
+                                          ),
+                                        )
+                                        .toList(),
+                                  ),
                                 ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: settings.losslessModuleName,
+                                subtitle: settings.losslessModuleConfigured
+                                    ? 'FLAC / ALAC / WAV • Falls back to YouTube Music'
+                                    : 'Configure Hi-Res source (YouTube Music fallback)',
+                                trailingValue: settings.losslessModuleConfigured
+                                    ? 'Active'
+                                    : 'Setup',
+                                showChevron: true,
                                 onTap: () =>
-                                    showCrystalClearAudioSheet(context),
+                                    showLosslessModuleConfigDialog(context),
                               ),
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(
@@ -1375,6 +1434,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 onTap: () => showPlayerThemePickerSheet(
                                   context,
                                   settings,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Animated Cover Art',
+                                subtitle:
+                                    'Play looping motion sleeves from Apple Music & Spotify Canvas on Now Playing.',
+                                trailing: Switch(
+                                  value: settings.animatedCoverArtEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setAnimatedCoverArtEnabled(val),
+                                ),
+                                onTap: () =>
+                                    settings.setAnimatedCoverArtEnabled(
+                                  !settings.animatedCoverArtEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Full Cover Art',
+                                subtitle:
+                                    'Run cover art edge-to-edge across the player instead of a square sleeve.',
+                                trailing: Switch(
+                                  value: settings.fullCoverArtEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setFullCoverArtEnabled(val),
+                                ),
+                                onTap: () => settings.setFullCoverArtEnabled(
+                                  !settings.fullCoverArtEnabled,
                                 ),
                               ),
                               _SettingsGlassDivider(isDark: isDark),
@@ -1820,6 +1914,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  void _showAudioQualityPickerSheet(
+    BuildContext context,
+    DwaniSettingsProvider settings,
+  ) {
+    final activeGlass = DwaniGlassTheme.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 16),
+          children: [
+            const ListTile(
+              title: Text(
+                'Streaming Audio Quality',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+              subtitle: Text('Choose preferred quality tier for playback'),
+            ),
+            ...AudioQualityTier.values.map((tier) {
+              final selected = settings.audioQuality == tier;
+              return ListTile(
+                leading: Icon(
+                  selected
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  color: selected ? activeGlass.accentPrimary : null,
+                ),
+                title: Text(
+                  tier.label,
+                  style: TextStyle(
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+                subtitle: Text(tier.description),
+                onTap: () {
+                  settings.setAudioQuality(tier);
+                  Navigator.pop(ctx);
+                },
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showCountryPickerSheet(
     BuildContext context,
     DwaniSettingsProvider settings,
@@ -1878,43 +2021,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
       showDragHandle: true,
       isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.only(bottom: 16),
-          children: [
-            const ListTile(
-              title: Text(
-                'Default Lyrics Provider',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-              subtitle: Text('Choose preferred source for song lyrics'),
-            ),
-            ...LyricsProviderType.values.map((p) {
-              final selected = p == settings.lyricsProvider;
-              return ListTile(
-                leading: Icon(
-                  selected
-                      ? Icons.radio_button_checked_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  color: selected ? DwaniColors.seed : null,
-                ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
+              const ListTile(
                 title: Text(
-                  p.label,
-                  style: TextStyle(
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  ),
+                  'Default Lyrics Provider',
+                  style: TextStyle(fontWeight: FontWeight.w800),
                 ),
-                subtitle: Text(p.description),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await settings.setLyricsProvider(p);
-                  if (player.currentSong != null) {
-                    await player.reloadLyrics(provider: p);
-                  }
-                },
-              );
-            }),
-          ],
+                subtitle: Text(
+                  'Choose preferred source for song lyrics\nCredit: lrc.red, BiniLyrics, BetterLyrics, LyricsPlus, SimpMusic, Unison, Megalobiz, KuGou, LRCLIB & Genius',
+                ),
+              ),
+              ...LyricsProviderType.values.map((p) {
+                final selected = p == settings.lyricsProvider;
+                return ListTile(
+                  leading: Icon(
+                    selected
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    color: selected ? DwaniColors.seed : null,
+                  ),
+                  title: Text(
+                    p.label,
+                    style: TextStyle(
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                  subtitle: Text(p.description),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await settings.setLyricsProvider(p);
+                    if (player.currentSong != null) {
+                      await player.reloadLyrics(provider: p);
+                    }
+                  },
+                );
+              }),
+            ],
+          ),
         ),
       ),
     );

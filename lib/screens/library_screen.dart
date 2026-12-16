@@ -7,7 +7,6 @@ import '../services/jiosaavn_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
-import '../widgets/lossless_audio_sheet.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
 import 'jiosaavn_screen.dart';
@@ -122,7 +121,7 @@ class LibraryScreen extends StatelessWidget {
                                   ),
                                 ),
                                 Text(
-                                  'Sync liked songs, playlists & personal mixes',
+                                  'Sign in with your Google account for personalized content.',
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: glass.subtleText,
                                   ),
@@ -282,65 +281,67 @@ class LibraryScreen extends StatelessWidget {
                         ),
                       ),
                     ],
+                    if (auth.ytmArtists.isNotEmpty) ...[
+                      _LibrarySectionHeader(
+                        title: 'Subscribed Artists',
+                        isDark: isDark,
+                      ),
+                      AuroraGlassCard(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        child: Column(
+                          children: auth.ytmArtists
+                              .take(6)
+                              .map(
+                                (artist) => ListTile(
+                                  leading: ArtworkImage(
+                                    url: artist.thumbnailUrl,
+                                    size: 46,
+                                    circular: true,
+                                    fallbackIcon: Icons.person_rounded,
+                                  ),
+                                  title: Text(
+                                    artist.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    artist.subtitle.isNotEmpty
+                                        ? artist.subtitle
+                                        : 'YouTube Music Artist',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  trailing:
+                                      const Icon(Icons.chevron_right_rounded),
+                                  onTap: artist.browseId == null
+                                      ? null
+                                      : () => Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  CollectionDetailScreen.remote(
+                                                browseId: artist.browseId!,
+                                                title: artist.title,
+                                                subtitle: artist.subtitle,
+                                                thumbnailUrl:
+                                                    artist.thumbnailUrl,
+                                              ),
+                                            ),
+                                          ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
+                    ],
                   ],
 
                   // Services & Offline Glass Cards
                   _LibrarySectionHeader(
                     title: 'Services & Offline',
                     isDark: isDark,
-                  ),
-
-                  // Lossless Audio Service & Local FLAC/WAV Player Card
-                  AuroraGlassCard(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    accentBorderColor:
-                        const Color(0xFF00E5FF).withValues(alpha: 0.28),
-                    child: ListTile(
-                      leading: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color:
-                              const Color(0xFF00E5FF).withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(11),
-                        ),
-                        child: const Icon(
-                          Icons.high_quality_rounded,
-                          color: Color(0xFF00E5FF),
-                        ),
-                      ),
-                      title: const Text(
-                        'Lossless Audio Service',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                        ),
-                      ),
-                      subtitle: const Text(
-                        'Play local FLAC / WAV / ALAC or configure Bit-Perfect DAC',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      trailing: _GlassPillButton(
-                        label: 'Open File',
-                        isDark: isDark,
-                        onTap: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          final track = await player.playLocalLosslessFile();
-                          if (track != null) {
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Playing ${track.specs.shortBadge}: ${track.title}',
-                                ),
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                      onTap: () => showLosslessAudioSheet(context),
-                    ),
                   ),
 
                   // Spotify Android SDK Integration Card
@@ -372,7 +373,7 @@ class LibraryScreen extends StatelessWidget {
                             ? 'App Remote active • ${spotify?.playerState?.trackName ?? 'Connected'}'
                             : spotify?.isSignedIn == true
                                 ? 'Signed in as ${spotify?.profile?.displayName ?? 'Spotify User'}'
-                                : 'Connect Spotify Android SDK, playlists & remote playback',
+                                : 'Connect your account to play your playlists and Liked Songs',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12),
@@ -400,6 +401,127 @@ class LibraryScreen extends StatelessWidget {
                       },
                     ),
                   ),
+                  if (spotify != null &&
+                      spotify.isSignedIn &&
+                      spotify.savedTracks.isNotEmpty)
+                    AuroraGlassCard(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      accentBorderColor: kSpotifyGreen.withValues(alpha: 0.25),
+                      child: ListTile(
+                        leading: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(11),
+                            gradient: const LinearGradient(
+                              colors: [Color(0xFF450AF5), kSpotifyGreen],
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.favorite_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                        title: const Text(
+                          'Spotify Liked Songs',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${spotify.savedTracks.length} liked tracks • Tap to browse or play',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        trailing: _GlassPillButton(
+                          label: 'Play',
+                          isDark: isDark,
+                          onTap: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final queued = await spotify.playLikedSongsInDwani(
+                              player,
+                              countryCode: settings.countryCode,
+                            );
+                            if (context.mounted && queued > 0) {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Playing Spotify Liked Songs ($queued queued)',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                        onTap: () => showSpotifyLikedSongsSheet(context),
+                      ),
+                    ),
+                  if (spotify != null &&
+                      spotify.isSignedIn &&
+                      spotify.playlists.isNotEmpty) ...[
+                    _LibrarySectionHeader(
+                      title: 'Spotify Playlists',
+                      isDark: isDark,
+                    ),
+                    AuroraGlassCard(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      accentBorderColor: kSpotifyGreen.withValues(alpha: 0.25),
+                      child: Column(
+                        children: [
+                          for (final pl in spotify.playlists.take(6))
+                            ListTile(
+                              leading: ArtworkImage(
+                                url: pl.imageUrl,
+                                size: 46,
+                                borderRadius: 10,
+                                fallbackIcon: Icons.queue_music_rounded,
+                              ),
+                              title: Text(
+                                pl.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${pl.trackCount} tracks${pl.ownerName.isNotEmpty ? ' • ${pl.ownerName}' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () => showSpotifyPlaylistSheet(context, pl),
+                            ),
+                          if (spotify.playlists.length > 6)
+                            ListTile(
+                              leading: const Icon(
+                                Icons.library_music_rounded,
+                                color: kSpotifyGreen,
+                              ),
+                              title: Text(
+                                'View all ${spotify.playlists.length} Spotify playlists',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: kSpotifyGreen,
+                                ),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const SpotifyScreen(initialTab: 1),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
 
                   // JioSaavn Streaming Card
                   AuroraGlassCard(

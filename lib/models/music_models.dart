@@ -1,5 +1,63 @@
 import 'package:material_ui/material_ui.dart';
 
+enum AudioQualityTier {
+  standard(
+    label: 'Standard',
+    description: 'Balanced 128 kbps AAC/Opus to save mobile data',
+  ),
+  high(
+    label: 'High Studio',
+    description: 'High-bitrate stereo stream without dynamic range squashing',
+  ),
+  lossless(
+    label: 'Lossless / Hi-Res',
+    description: 'Max master bitrate, 48 kHz+ output & Hi-Res module playback',
+  );
+
+  final String label;
+  final String description;
+
+  const AudioQualityTier({
+    required this.label,
+    required this.description,
+  });
+}
+
+enum AudioFormatPreference {
+  auto(
+    label: 'Auto',
+    description: 'Automatically chooses the best available stream',
+  ),
+  aac(
+    label: 'AAC',
+    description: 'Prefers AAC (.m4a) streams over Opus/WebM for wide compatibility',
+  ),
+  opus(
+    label: 'Opus',
+    description: 'Prefers Opus (.webm) streams when available',
+  ),
+  flac(
+    label: 'FLAC',
+    description: 'Prefers lossless FLAC streams when available (falls back to best master)',
+  ),
+  alac(
+    label: 'ALAC',
+    description: 'Prefers Apple Lossless (.m4a) streams when available (falls back to best master)',
+  ),
+  wav(
+    label: 'WAV',
+    description: 'Prefers uncompressed WAV/PCM streams when available (falls back to best master)',
+  );
+
+  final String label;
+  final String description;
+
+  const AudioFormatPreference({
+    required this.label,
+    required this.description,
+  });
+}
+
 class ArtistRef {
   final String name;
   final String? browseId;
@@ -42,6 +100,7 @@ class SongItem {
   final int? durationSeconds;
   final String? durationText;
   final String thumbnailUrl;
+  final String? animatedCoverUrl;
   final bool isExplicit;
   final String? views;
 
@@ -53,6 +112,7 @@ class SongItem {
     this.durationSeconds,
     this.durationText,
     required this.thumbnailUrl,
+    this.animatedCoverUrl,
     this.isExplicit = false,
     this.views,
   });
@@ -116,6 +176,7 @@ class SongItem {
         'durationSeconds': durationSeconds,
         'durationText': durationText,
         'thumbnailUrl': thumbnailUrl,
+        if (animatedCoverUrl != null) 'animatedCoverUrl': animatedCoverUrl,
         'isExplicit': isExplicit,
         'views': views,
       };
@@ -132,6 +193,7 @@ class SongItem {
         durationSeconds: json['durationSeconds'] as int?,
         durationText: json['durationText'] as String?,
         thumbnailUrl: json['thumbnailUrl'] as String? ?? '',
+        animatedCoverUrl: json['animatedCoverUrl'] as String?,
         isExplicit: json['isExplicit'] as bool? ?? false,
         views: json['views'] as String?,
       );
@@ -347,11 +409,15 @@ class LyricsResult {
   final List<LyricLine> syncedLines;
   final String? plainLyrics;
   final String source;
+  final String? attribution;
+  final String? attributionUrl;
 
   const LyricsResult({
     this.syncedLines = const [],
     this.plainLyrics,
     this.source = 'LRCLIB',
+    this.attribution,
+    this.attributionUrl,
   });
 
   bool get hasSynced => syncedLines.isNotEmpty;
@@ -443,4 +509,32 @@ class YtmAccountInfo {
         handle: json['handle'] as String? ?? '',
         avatarUrl: json['avatarUrl'] as String? ?? '',
       );
+}
+
+class SystemEqResult {
+  final bool opened;
+  final bool isSystemEq;
+
+  const SystemEqResult({
+    required this.opened,
+    required this.isSystemEq,
+  });
+}
+
+enum AnimatedCoverSource { appleMusic, spotifyCanvas, custom }
+
+class AnimatedCoverArt {
+  final String videoUrl;
+  final String sourceLabel;
+  final AnimatedCoverSource source;
+  final bool isHls;
+  final bool isVertical;
+
+  const AnimatedCoverArt({
+    required this.videoUrl,
+    required this.sourceLabel,
+    required this.source,
+    this.isHls = false,
+    this.isVertical = false,
+  });
 }

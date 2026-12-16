@@ -236,10 +236,13 @@ void main() {
     await tester.pump();
 
     await tester.scrollUntilVisible(find.text('App Updates'), 220);
+    await tester.scrollUntilVisible(find.text('Auto-Check on Launch'), 220);
     expect(find.text('App Updates'), findsOneWidget);
     expect(find.text('Check for Updates'), findsOneWidget);
     expect(find.text('Auto-Check on Launch'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Check for Updates'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Check for Updates'));
     await tester.pumpAndSettle();
 

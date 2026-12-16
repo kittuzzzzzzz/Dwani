@@ -176,6 +176,23 @@ class HomePlaylistsSection extends StatelessWidget {
       }
     }
 
+    if (spotify != null &&
+        spotify.isSignedIn &&
+        spotify.savedTracks.isNotEmpty) {
+      final idx = tiles.length;
+      tiles.add(
+        _HomeCardTile(
+          title: 'Spotify Liked Songs',
+          subtitle: 'Spotify • ${spotify.savedTracks.length} tracks',
+          thumbnailUrl: spotify.savedTracks.first.imageUrl,
+          isCircular: false,
+          cyberIndex: idx,
+          fallbackIcon: Icons.favorite_rounded,
+          onTap: () => showSpotifyLikedSongsSheet(context),
+        ),
+      );
+    }
+
     if (spotify != null && spotify.playlists.isNotEmpty) {
       for (final sp in spotify.playlists) {
         final idx = tiles.length;

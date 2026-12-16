@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../screens/detail_screens.dart';
-import '../services/lossless_audio_service.dart';
 import '../theme/dwani_theme.dart';
 import 'artwork_image.dart';
 
@@ -208,8 +207,11 @@ Future<void> showSongActionsSheet(
   final player = context.read<DwaniPlayerProvider>();
   final messenger = ScaffoldMessenger.of(context);
   var quality = AudioQualityTier.lossless;
+  var format = AudioFormatPreference.auto;
   try {
-    quality = context.read<DwaniSettingsProvider>().audioQuality;
+    final settings = context.read<DwaniSettingsProvider>();
+    quality = settings.audioQuality;
+    format = settings.audioFormat;
   } catch (_) {}
 
   await showModalBottomSheet<void>(
@@ -365,7 +367,11 @@ Future<void> showSongActionsSheet(
                         );
                         unawaited(
                           library
-                              .downloadSong(song, quality: quality)
+                              .downloadSong(
+                                song,
+                                quality: quality,
+                                format: format,
+                              )
                               .then((entry) {
                             messenger.showSnackBar(
                               SnackBar(

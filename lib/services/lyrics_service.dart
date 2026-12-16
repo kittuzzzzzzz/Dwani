@@ -11,7 +11,15 @@ import 'ytmusic_service.dart';
 enum LyricsProviderType {
   auto('Auto (Best Match)', 'Tries all providers, preferring synced lyrics'),
   lrclib('LRCLIB', 'Community synced & plain LRC database'),
+  lrcRed('lrc.red', 'Word & line-synced TTML/LRC database (credit: lrc.red)'),
+  binilyrics('BiniLyrics', 'Apple-style synced TTML lyrics via BiniLyrics'),
+  betterLyrics('BetterLyrics', 'Word-synced TTML lyrics via BetterLyrics'),
+  lyricsPlus('LyricsPlus', 'Multi-source synced lyrics via LyricsPlus'),
+  simpMusic('SimpMusic', 'Community synced LRC lyrics via SimpMusic'),
+  unison('Unison', 'Crowdsourced synced TTML/LRC via Unison'),
+  megalobiz('Megalobiz', 'Synced LRC archive via Megalobiz'),
   kugou('KuGou', 'Synced LRC lyrics via KuGou'),
+  genius('Genius', 'Verified lyrics catalog via Genius'),
   youtubeMusic('YouTube Music', 'Official YouTube Music track lyrics'),
   jiosaavn('JioSaavn', 'JioSaavn lyrics (great for Indian music)'),
   lyricsOvh('Lyrics.ovh', 'Plain lyrics catalog');
@@ -21,12 +29,24 @@ enum LyricsProviderType {
   const LyricsProviderType(this.label, this.description);
 
   bool get supportsSynced =>
-      this == auto || this == lrclib || this == kugou;
+      this == auto ||
+      this == lrclib ||
+      this == lrcRed ||
+      this == binilyrics ||
+      this == betterLyrics ||
+      this == lyricsPlus ||
+      this == simpMusic ||
+      this == unison ||
+      this == megalobiz ||
+      this == kugou;
 }
 
 class LyricsService {
   LyricsService._();
   static final LyricsService instance = LyricsService._();
+
+  static const String _userAgent =
+      'DwaniMusic/1.0.0 (https://github.com/kittuzzzzzzz/Dwani)';
 
   static const _ytmContext = <String, dynamic>{
     'client': {
@@ -36,6 +56,13 @@ class LyricsService {
       'gl': 'US',
     },
   };
+
+  static const List<String> _lyricsPlusHosts = [
+    'lyricsplus.prjktla.workers.dev',
+    'lyricsplus.binimum.org',
+    'lyricsplus.atomix.one',
+    'lyricsplus.prjktla.my.id',
+  ];
 
   final http.Client _client = http.Client();
   @visibleForTesting
@@ -92,37 +119,99 @@ class LyricsService {
     if (syncedOnly) {
       final results = await Future.wait<LyricsResult?>([
         _fetchFromLrcLib(song),
+        _fetchFromLrcRed(song),
+        _fetchFromBetterLyrics(song),
+        _fetchFromUnison(song),
+        _fetchFromLyricsPlus(song),
+        _fetchFromSimpMusic(song),
+        _fetchFromBiniLyrics(song),
+        _fetchFromMegalobiz(song),
         _fetchFromKuGou(song),
       ]);
-      final lrcRes = results[0];
-      final kugouRes = results[1];
-      if (lrcRes != null && lrcRes.hasSynced) return lrcRes;
-      if (kugouRes != null && kugouRes.hasSynced) return kugouRes;
+      for (final res in results) {
+        if (res != null && res.hasSynced) return res;
+      }
       return null;
     }
 
     final results = await Future.wait<LyricsResult?>([
       _fetchFromLrcLib(song),
+      _fetchFromLrcRed(song),
+      _fetchFromBetterLyrics(song),
+      _fetchFromUnison(song),
+      _fetchFromLyricsPlus(song),
+      _fetchFromSimpMusic(song),
+      _fetchFromBiniLyrics(song),
+      _fetchFromMegalobiz(song),
       _fetchFromKuGou(song),
+      _fetchFromGenius(song),
       _fetchFromYouTubeMusic(song),
       _fetchFromJioSaavn(song),
       _fetchFromLyricsOvh(song),
     ]);
 
     final lrcRes = results[0];
-    final kugouRes = results[1];
-    final ytmRes = results[2];
-    final saavnRes = results[3];
-    final ovhRes = results[4];
+    final lrcRedRes = results[1];
+    final betterRes = results[2];
+    final unisonRes = results[3];
+    final plusRes = results[4];
+    final simpRes = results[5];
+    final biniRes = results[6];
+    final megaRes = results[7];
+    final kugouRes = results[8];
+    final geniusRes = results[9];
+    final ytmRes = results[10];
+    final saavnRes = results[11];
+    final ovhRes = results[12];
 
-    // 1. Prefer synced lyrics first (LRCLIB -> KuGou)
-    if (lrcRes != null && lrcRes.hasSynced) return lrcRes;
-    if (kugouRes != null && kugouRes.hasSynced) return kugouRes;
+    // 1. Prefer synced lyrics first across synced-capable providers
+    final syncedOrder = [
+      lrcRes,
+      lrcRedRes,
+      betterRes,
+      unisonRes,
+      plusRes,
+      simpRes,
+      biniRes,
+      megaRes,
+      kugouRes,
+    ];
+    for (final candidate in syncedOrder) {
+      if (candidate != null && candidate.hasSynced) return candidate;
+    }
 
     // 2. Fall back to plain lyrics ordered by provider quality & track source
     final plainCandidates = isSaavn
-        ? [saavnRes, lrcRes, kugouRes, ytmRes, ovhRes]
-        : [lrcRes, kugouRes, ytmRes, saavnRes, ovhRes];
+        ? [
+            saavnRes,
+            lrcRes,
+            geniusRes,
+            ytmRes,
+            lrcRedRes,
+            betterRes,
+            unisonRes,
+            plusRes,
+            simpRes,
+            biniRes,
+            megaRes,
+            kugouRes,
+            ovhRes,
+          ]
+        : [
+            lrcRes,
+            geniusRes,
+            ytmRes,
+            lrcRedRes,
+            betterRes,
+            unisonRes,
+            plusRes,
+            simpRes,
+            biniRes,
+            megaRes,
+            kugouRes,
+            saavnRes,
+            ovhRes,
+          ];
     for (final candidate in plainCandidates) {
       if (candidate != null && candidate.hasAny) return candidate;
     }
@@ -138,8 +227,24 @@ class LyricsService {
         return _fetchAuto(song);
       case LyricsProviderType.lrclib:
         return _fetchFromLrcLib(song);
+      case LyricsProviderType.lrcRed:
+        return _fetchFromLrcRed(song);
+      case LyricsProviderType.binilyrics:
+        return _fetchFromBiniLyrics(song);
+      case LyricsProviderType.betterLyrics:
+        return _fetchFromBetterLyrics(song);
+      case LyricsProviderType.lyricsPlus:
+        return _fetchFromLyricsPlus(song);
+      case LyricsProviderType.simpMusic:
+        return _fetchFromSimpMusic(song);
+      case LyricsProviderType.unison:
+        return _fetchFromUnison(song);
+      case LyricsProviderType.megalobiz:
+        return _fetchFromMegalobiz(song);
       case LyricsProviderType.kugou:
         return _fetchFromKuGou(song);
+      case LyricsProviderType.genius:
+        return _fetchFromGenius(song);
       case LyricsProviderType.youtubeMusic:
         return _fetchFromYouTubeMusic(song);
       case LyricsProviderType.jiosaavn:
@@ -166,7 +271,7 @@ class LyricsService {
       };
       final uri = Uri.https('lrclib.net', '/api/get', params);
       final resp = await _http
-          .get(uri, headers: const {'User-Agent': 'DwaniMusic/1.0.0'})
+          .get(uri, headers: const {'User-Agent': _userAgent})
           .timeout(const Duration(seconds: 8));
 
       if (resp.statusCode == 200) {
@@ -180,7 +285,7 @@ class LyricsService {
         'q': '$cleanTitle $artist'.trim(),
       });
       final searchResp = await _http
-          .get(searchUri, headers: const {'User-Agent': 'DwaniMusic/1.0.0'})
+          .get(searchUri, headers: const {'User-Agent': _userAgent})
           .timeout(const Duration(seconds: 8));
 
       if (searchResp.statusCode == 200) {
@@ -215,10 +320,630 @@ class LyricsService {
       syncedLines: syncedLines,
       plainLyrics: plain,
       source: 'LRCLIB',
+      attribution: 'Lyrics by LRCLIB',
+      attributionUrl: 'https://lrclib.net',
     );
   }
 
-  // ==================== 2. KUGOU ====================
+  // ==================== 2. LRC.RED ====================
+
+  Future<LyricsResult?> _fetchFromLrcRed(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+    if (cleanTitle.isEmpty) return null;
+
+    try {
+      final matchParams = <String, String>{
+        'title': cleanTitle,
+        if (artist.isNotEmpty) 'artist': artist,
+        if (song.album?.name.isNotEmpty == true) 'album': song.album!.name,
+        if ((song.durationSeconds ?? 0) > 0)
+          'duration': song.durationSeconds.toString(),
+      };
+      final matchUri = Uri.https('lrc.red', '/match.json', matchParams);
+      final matchResp = await _http
+          .get(matchUri, headers: const {'User-Agent': _userAgent})
+          .timeout(const Duration(seconds: 8));
+
+      Map<String, dynamic>? matched;
+      if (matchResp.statusCode == 200) {
+        final decoded = jsonDecode(matchResp.body);
+        matched = _pickBestTrackCandidate(
+          decoded,
+          cleanTitle: cleanTitle,
+          artist: artist,
+          durationSeconds: song.durationSeconds,
+        );
+      }
+
+      if (matched == null) {
+        final q = '$cleanTitle $artist'.trim();
+        final searchUri = Uri.https('lrc.red', '/search.json', {'query': q, 'q': q});
+        final searchResp = await _http
+            .get(searchUri, headers: const {'User-Agent': _userAgent})
+            .timeout(const Duration(seconds: 8));
+        if (searchResp.statusCode == 200) {
+          final decoded = jsonDecode(searchResp.body);
+          matched = _pickBestTrackCandidate(
+            decoded,
+            cleanTitle: cleanTitle,
+            artist: artist,
+            durationSeconds: song.durationSeconds,
+          );
+        }
+      }
+
+      if (matched == null) return null;
+
+      final isrc = _readStringField(matched, const ['isrc', 'ISRC']);
+      final pageUrl =
+          isrc != null ? 'https://lrc.red/s/$isrc' : 'https://lrc.red';
+
+      final inline = _parseStructuredLyricsPayload(
+        matched,
+        source: 'lrc.red',
+        attribution: 'Lyrics by lrc.red',
+        attributionUrl: pageUrl,
+      );
+      if (inline != null) return inline;
+
+      final directUrl = _readStringField(
+        matched,
+        const ['lyricsUrl', 'ttmlUrl', 'url'],
+      );
+      if (directUrl != null &&
+          (directUrl.endsWith('.ttml') ||
+              directUrl.endsWith('.lrc') ||
+              directUrl.endsWith('.json'))) {
+        final res = await _fetchLyricsFromUrl(
+          directUrl,
+          source: 'lrc.red',
+          attribution: 'Lyrics by lrc.red',
+          attributionUrl: pageUrl,
+        );
+        if (res != null) return res;
+      }
+
+      if (isrc != null) {
+        final songJsonResp = await _http
+            .get(
+              Uri.https('lrc.red', '/s/$isrc.song.json'),
+              headers: const {'User-Agent': _userAgent},
+            )
+            .timeout(const Duration(seconds: 8));
+        if (songJsonResp.statusCode == 200) {
+          final decoded = jsonDecode(songJsonResp.body);
+          if (decoded is Map<String, dynamic>) {
+            final parsed = _parseStructuredLyricsPayload(
+              decoded,
+              source: 'lrc.red',
+              attribution: 'Lyrics by lrc.red',
+              attributionUrl: pageUrl,
+            );
+            if (parsed != null) return parsed;
+          }
+        }
+
+        final ttmlRes = await _fetchLyricsFromUrl(
+          'https://lrc.red/s/$isrc.ttml',
+          source: 'lrc.red',
+          attribution: 'Lyrics by lrc.red',
+          attributionUrl: pageUrl,
+        );
+        if (ttmlRes != null) return ttmlRes;
+      }
+    } on TimeoutException {
+      return null;
+    } catch (_) {}
+    return null;
+  }
+
+  // ==================== 3. BINILYRICS ====================
+
+  Future<LyricsResult?> _fetchFromBiniLyrics(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+    if (cleanTitle.isEmpty) return null;
+
+    try {
+      final params = <String, String>{
+        'track': cleanTitle,
+        if (artist.isNotEmpty) 'artist': artist,
+        if (song.album?.name.isNotEmpty == true) 'album': song.album!.name,
+        if ((song.durationSeconds ?? 0) > 0)
+          'duration': song.durationSeconds.toString(),
+      };
+      var resp = await _http
+          .get(
+            Uri.https('lyrics-api.binimum.org', '/', params),
+            headers: const {'User-Agent': _userAgent},
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (resp.statusCode != 200) {
+        resp = await _http
+            .get(
+              Uri.https('lyrics-api.binimum.org', '/getLyrics', {
+                'q': '$cleanTitle $artist'.trim(),
+              }),
+              headers: const {'User-Agent': _userAgent},
+            )
+            .timeout(const Duration(seconds: 8));
+      }
+      if (resp.statusCode != 200) return null;
+
+      final body = resp.body.trim();
+      if (body.startsWith('<')) {
+        return _resultFromTtmlOrLrc(
+          body,
+          source: 'BiniLyrics',
+          attribution: 'Lyrics via BiniLyrics',
+          attributionUrl: 'https://lyrics-api.binimum.org',
+        );
+      }
+
+      final decoded = jsonDecode(body);
+      final candidate = _pickBestTrackCandidate(
+        decoded,
+        cleanTitle: cleanTitle,
+        artist: artist,
+        durationSeconds: song.durationSeconds,
+      );
+      if (candidate == null) return null;
+
+      final inline = _parseStructuredLyricsPayload(
+        candidate,
+        source: 'BiniLyrics',
+        attribution: 'Lyrics via BiniLyrics',
+        attributionUrl: 'https://lyrics-api.binimum.org',
+      );
+      if (inline != null) return inline;
+
+      final lyricsUrl = _readStringField(
+        candidate,
+        const ['lyricsUrl', 'ttmlUrl', 'url'],
+      );
+      if (lyricsUrl != null) {
+        return await _fetchLyricsFromUrl(
+          lyricsUrl,
+          source: 'BiniLyrics',
+          attribution: 'Lyrics via BiniLyrics',
+          attributionUrl: lyricsUrl,
+        );
+      }
+    } on TimeoutException {
+      return null;
+    } catch (_) {}
+    return null;
+  }
+
+  // ==================== 4. BETTERLYRICS ====================
+
+  Future<LyricsResult?> _fetchFromBetterLyrics(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+    if (cleanTitle.isEmpty || artist.isEmpty) return null;
+
+    final fullParams = <String, String>{
+      's': cleanTitle,
+      'a': artist,
+      if (song.album?.name.isNotEmpty == true) 'al': song.album!.name,
+      if ((song.durationSeconds ?? 0) > 0)
+        'd': song.durationSeconds.toString(),
+    };
+    final minimalParams = <String, String>{
+      's': cleanTitle,
+      'a': artist,
+    };
+
+    try {
+      final attempts = <(String, Map<String, String>)>[
+        ('/ttml/getLyrics', fullParams),
+        if (fullParams.length > 2) ('/ttml/getLyrics', minimalParams),
+        ('/getLyrics', minimalParams),
+      ];
+
+      for (final (path, params) in attempts) {
+        final uri = Uri.https('api.betterlyrics.org', path, params);
+        final resp = await _http
+            .get(uri, headers: const {'User-Agent': _userAgent})
+            .timeout(const Duration(seconds: 8));
+        if (resp.statusCode != 200) {
+          if (resp.statusCode == 401 || resp.statusCode == 404) {
+            continue;
+          }
+          return null;
+        }
+
+        final rawBody = resp.body.trim();
+        if (rawBody.isEmpty) continue;
+        if (rawBody.startsWith('<')) {
+          final res = _resultFromTtmlOrLrc(
+            rawBody,
+            source: 'BetterLyrics',
+            attribution: 'Lyrics via BetterLyrics',
+            attributionUrl: 'https://betterlyrics.org',
+          );
+          if (res != null) return res;
+          continue;
+        }
+
+        final decoded = jsonDecode(rawBody);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = _parseStructuredLyricsPayload(
+            decoded,
+            source: 'BetterLyrics',
+            attribution: 'Lyrics via BetterLyrics',
+            attributionUrl: 'https://betterlyrics.org',
+          );
+          if (parsed != null) return parsed;
+        }
+      }
+    } on TimeoutException {
+      return null;
+    } catch (_) {}
+    return null;
+  }
+
+  // ==================== 5. LYRICSPLUS ====================
+
+  Future<LyricsResult?> _fetchFromLyricsPlus(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+    if (cleanTitle.isEmpty || artist.isEmpty) return null;
+
+    final params = <String, String>{
+      'title': cleanTitle,
+      'artist': artist,
+      if (song.album?.name.isNotEmpty == true) 'album': song.album!.name,
+      if ((song.durationSeconds ?? 0) > 0)
+        'duration': song.durationSeconds.toString(),
+      'source': 'apple,lyricsplus,musixmatch,spotify,musixmatch-word',
+    };
+
+    final results = await Future.wait<LyricsResult?>(
+      _lyricsPlusHosts.map((host) async {
+        try {
+          final uri = Uri.https(host, '/v2/lyrics/get', params);
+          final resp = await _http
+              .get(uri, headers: const {'User-Agent': _userAgent})
+              .timeout(const Duration(seconds: 7));
+          if (resp.statusCode != 200) return null;
+
+          final decoded = jsonDecode(resp.body);
+          if (decoded is! Map<String, dynamic>) return null;
+
+          final typeStr = (decoded['type'] ?? '').toString().toLowerCase();
+          final rawLines = decoded['lyrics'];
+          if (rawLines is! List || rawLines.isEmpty) return null;
+
+          final synced = <LyricLine>[];
+          final plainBuf = <String>[];
+
+          for (final item in rawLines) {
+            if (item is! Map<String, dynamic>) continue;
+            final text = (item['text'] ?? '').toString().trim();
+            if (text.isEmpty) continue;
+            plainBuf.add(text);
+            final timeMs = (item['time'] as num?)?.toInt();
+            if (timeMs != null && timeMs >= 0 && typeStr != 'none') {
+              synced.add(LyricLine(timeMs: timeMs, text: text));
+            }
+          }
+
+          if (synced.isEmpty && plainBuf.isEmpty) return null;
+          synced.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+          final hasMeaningfulTiming =
+              synced.length > 1 && synced.any((l) => l.timeMs > 0);
+
+          final upstreamSource =
+              (decoded['metadata']?['source'] ?? '').toString().trim();
+          final attr = upstreamSource.isNotEmpty
+              ? 'Lyrics via LyricsPlus ($upstreamSource)'
+              : 'Lyrics via LyricsPlus';
+
+          return LyricsResult(
+            syncedLines: hasMeaningfulTiming ? synced : const [],
+            plainLyrics: plainBuf.join('\n'),
+            source: 'LyricsPlus',
+            attribution: attr,
+            attributionUrl: 'https://github.com/ibratabian17/LyricsPlus',
+          );
+        } catch (_) {
+          return null;
+        }
+      }),
+    );
+
+    for (final r in results) {
+      if (r != null && r.hasSynced) return r;
+    }
+    for (final r in results) {
+      if (r != null && r.hasAny) return r;
+    }
+    return null;
+  }
+
+  // ==================== 6. SIMPMUSIC ====================
+
+  Future<LyricsResult?> _fetchFromSimpMusic(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+
+    try {
+      Map<String, dynamic>? item;
+      if (_looksLikeYtmVideoId(song.videoId)) {
+        final directUri = Uri.https(
+          'api-lyrics.simpmusic.org',
+          '/v1/${song.videoId}',
+        );
+        final directResp = await _http
+            .get(directUri, headers: const {'User-Agent': _userAgent})
+            .timeout(const Duration(seconds: 8));
+        if (directResp.statusCode == 200) {
+          final decoded = jsonDecode(directResp.body);
+          item = _pickBestTrackCandidate(
+            decoded,
+            cleanTitle: cleanTitle,
+            artist: artist,
+            durationSeconds: song.durationSeconds,
+          );
+        }
+      }
+
+      if (item == null && cleanTitle.isNotEmpty) {
+        final q = '$cleanTitle $artist'.trim();
+        final searchUri = Uri.https(
+          'api-lyrics.simpmusic.org',
+          '/v1/search',
+          {'q': q, 'limit': '5'},
+        );
+        final searchResp = await _http
+            .get(searchUri, headers: const {'User-Agent': _userAgent})
+            .timeout(const Duration(seconds: 8));
+        if (searchResp.statusCode == 200) {
+          final decoded = jsonDecode(searchResp.body);
+          item = _pickBestTrackCandidate(
+            decoded,
+            cleanTitle: cleanTitle,
+            artist: artist,
+            durationSeconds: song.durationSeconds,
+          );
+        }
+      }
+
+      if (item == null) return null;
+
+      final richLrc = _readStringField(item, const ['richSyncLyrics']);
+      final syncedLrc = _readStringField(item, const ['syncedLyrics']);
+      final plain = _readStringField(item, const ['plainLyric', 'plainLyrics']);
+
+      final lrcRaw = richLrc ?? syncedLrc;
+      final synced = lrcRaw != null ? parseLrc(lrcRaw) : <LyricLine>[];
+      final plainText = plain ?? (lrcRaw != null ? _lrcToPlain(lrcRaw) : null);
+
+      if (synced.isEmpty && (plainText == null || plainText.trim().isEmpty)) {
+        return null;
+      }
+
+      return LyricsResult(
+        syncedLines: synced,
+        plainLyrics: plainText,
+        source: 'SimpMusic',
+        attribution: 'Lyrics via SimpMusic',
+        attributionUrl: 'https://lyrics.simpmusic.org',
+      );
+    } on TimeoutException {
+      return null;
+    } catch (_) {}
+    return null;
+  }
+
+  // ==================== 7. UNISON ====================
+
+  Future<LyricsResult?> _fetchFromUnison(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+
+    try {
+      http.Response? resp;
+      if (_looksLikeYtmVideoId(song.videoId)) {
+        resp = await _http
+            .get(
+              Uri.https('unison.betterlyrics.org', '/lyrics', {
+                'v': song.videoId,
+              }),
+              headers: const {'User-Agent': _userAgent},
+            )
+            .timeout(const Duration(seconds: 8));
+      }
+      if ((resp == null || resp.statusCode != 200) && cleanTitle.isNotEmpty) {
+        resp = await _http
+            .get(
+              Uri.https('unison.betterlyrics.org', '/lyrics', {
+                'song': cleanTitle,
+                if (artist.isNotEmpty) 'artist': artist,
+              }),
+              headers: const {'User-Agent': _userAgent},
+            )
+            .timeout(const Duration(seconds: 8));
+      }
+      if (resp == null || resp.statusCode != 200) return null;
+
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return null;
+      final data = decoded['data'] is Map<String, dynamic>
+          ? decoded['data'] as Map<String, dynamic>
+          : decoded;
+
+      final vid = _readStringField(data, const ['videoId']) ??
+          (_looksLikeYtmVideoId(song.videoId) ? song.videoId : null);
+      final submitterName = _readStringField(
+        data['submitter'] is Map<String, dynamic>
+            ? data['submitter'] as Map<String, dynamic>
+            : const {},
+        const ['displayName'],
+      );
+      final attr = submitterName != null
+          ? 'Lyrics from Unison • submitted by $submitterName'
+          : 'Lyrics from Unison';
+      final attrUrl = vid != null
+          ? 'https://unison.betterlyrics.org/song/$vid'
+          : 'https://unison.betterlyrics.org';
+
+      final format = (_readStringField(data, const ['format']) ?? '').toLowerCase();
+      final rawLyrics = _readStringField(data, const ['lyrics', 'ttml', 'lrc']);
+      if (rawLyrics == null) return null;
+
+      if (format == 'ttml' || rawLyrics.trimLeft().startsWith('<')) {
+        final synced = parseTtml(rawLyrics);
+        final plain = synced.map((l) => l.text).join('\n');
+        if (synced.isEmpty) return null;
+        return LyricsResult(
+          syncedLines: synced,
+          plainLyrics: plain.isNotEmpty ? plain : null,
+          source: 'Unison',
+          attribution: attr,
+          attributionUrl: attrUrl,
+        );
+      }
+
+      if (format == 'lrc' || RegExp(r'\[\d{1,2}:\d{2}').hasMatch(rawLyrics)) {
+        final synced = parseLrc(rawLyrics);
+        final plain = _lrcToPlain(rawLyrics);
+        if (synced.isEmpty && plain.isEmpty) return null;
+        return LyricsResult(
+          syncedLines: synced,
+          plainLyrics: plain.isNotEmpty ? plain : null,
+          source: 'Unison',
+          attribution: attr,
+          attributionUrl: attrUrl,
+        );
+      }
+
+      return LyricsResult(
+        plainLyrics: rawLyrics.trim(),
+        source: 'Unison',
+        attribution: attr,
+        attributionUrl: attrUrl,
+      );
+    } on TimeoutException {
+      return null;
+    } catch (_) {}
+    return null;
+  }
+
+  // ==================== 8. MEGALOBIZ ====================
+
+  Future<LyricsResult?> _fetchFromMegalobiz(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+    if (cleanTitle.isEmpty) return null;
+
+    try {
+      final params = <String, String>{
+        'title': cleanTitle,
+        if (artist.isNotEmpty) 'artist': artist,
+        if ((song.durationSeconds ?? 0) > 0)
+          'duration': song.durationSeconds.toString(),
+        'limit': '5',
+      };
+      final searchUri = Uri.https(
+        'api.megalobiz.com',
+        '/api/public/v1/search',
+        params,
+      );
+      final searchResp = await _http
+          .get(searchUri, headers: const {'User-Agent': _userAgent})
+          .timeout(const Duration(seconds: 8));
+      if (searchResp.statusCode != 200) return null;
+
+      final searchJson = jsonDecode(searchResp.body);
+      final best = _pickBestTrackCandidate(
+        searchJson,
+        cleanTitle: cleanTitle,
+        artist: artist,
+        durationSeconds: song.durationSeconds,
+      );
+      if (best == null) return null;
+
+      final id = best['id']?.toString();
+      final pageUrl =
+          _readStringField(best, const ['url']) ?? 'https://megalobiz.com';
+      final lrcUrl = _readStringField(best, const ['lrc_url']);
+
+      Uri fetchUri;
+      if (id != null && id.isNotEmpty) {
+        fetchUri = Uri.https('api.megalobiz.com', '/api/public/v1/lrc/$id');
+      } else if (lrcUrl != null) {
+        fetchUri = Uri.parse(lrcUrl);
+      } else {
+        return null;
+      }
+
+      final lrcResp = await _http
+          .get(fetchUri, headers: const {'User-Agent': _userAgent})
+          .timeout(const Duration(seconds: 8));
+      if (lrcResp.statusCode != 200) return null;
+
+      final rawBody = lrcResp.body.trim();
+      if (rawBody.isEmpty) return null;
+
+      if (!rawBody.startsWith('{')) {
+        final synced = parseLrc(rawBody);
+        final plain = _lrcToPlain(rawBody);
+        if (synced.isEmpty && plain.isEmpty) return null;
+        return LyricsResult(
+          syncedLines: synced,
+          plainLyrics: plain.isNotEmpty ? plain : null,
+          source: 'Megalobiz',
+          attribution: 'Lyrics via Megalobiz',
+          attributionUrl: pageUrl,
+        );
+      }
+
+      final lrcJson = jsonDecode(rawBody) as Map<String, dynamic>;
+      final syncedBy = _readStringField(lrcJson, const ['synced_by']);
+      final resolvedUrl = _readStringField(lrcJson, const ['url']) ?? pageUrl;
+      final attr = syncedBy != null
+          ? 'Lyrics via Megalobiz • synced by $syncedBy'
+          : 'Lyrics via Megalobiz';
+
+      final lrcStr = _readStringField(lrcJson, const ['lrc']);
+      var synced = lrcStr != null ? parseLrc(lrcStr) : <LyricLine>[];
+
+      if (synced.isEmpty && lrcJson['lines'] is List) {
+        final rawLines = lrcJson['lines'] as List<dynamic>;
+        for (final entry in rawLines) {
+          if (entry is! Map<String, dynamic>) continue;
+          final text = (entry['text'] ?? '').toString().trim();
+          final timeMs = (entry['time_ms'] as num?)?.toInt();
+          if (text.isNotEmpty && timeMs != null && timeMs >= 0) {
+            synced.add(LyricLine(timeMs: timeMs, text: text));
+          }
+        }
+        synced.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+      }
+
+      final plain = lrcStr != null
+          ? _lrcToPlain(lrcStr)
+          : synced.map((l) => l.text).join('\n');
+      if (synced.isEmpty && plain.isEmpty) return null;
+
+      return LyricsResult(
+        syncedLines: synced,
+        plainLyrics: plain.isNotEmpty ? plain : null,
+        source: 'Megalobiz',
+        attribution: attr,
+        attributionUrl: resolvedUrl,
+      );
+    } on TimeoutException {
+      return null;
+    } catch (_) {}
+    return null;
+  }
+
+  // ==================== 9. KUGOU ====================
 
   Future<LyricsResult?> _fetchFromKuGou(SongItem song) async {
     final cleanTitle = _cleanTitle(song.title);
@@ -239,7 +964,7 @@ class LyricsService {
         if (durationMs > 0) 'duration': '$durationMs',
       });
       final searchResp = await _http
-          .get(searchUri, headers: const {'User-Agent': 'DwaniMusic/1.0.0'})
+          .get(searchUri, headers: const {'User-Agent': _userAgent})
           .timeout(const Duration(seconds: 8));
       if (searchResp.statusCode != 200) return null;
 
@@ -272,7 +997,7 @@ class LyricsService {
         'charset': 'utf8',
       });
       final dlResp = await _http
-          .get(dlUri, headers: const {'User-Agent': 'DwaniMusic/1.0.0'})
+          .get(dlUri, headers: const {'User-Agent': _userAgent})
           .timeout(const Duration(seconds: 8));
       if (dlResp.statusCode != 200) return null;
 
@@ -289,12 +1014,187 @@ class LyricsService {
         syncedLines: synced,
         plainLyrics: plain.isNotEmpty ? plain : null,
         source: 'KuGou',
+        attribution: 'Lyrics via KuGou',
+        attributionUrl: 'https://www.kugou.com',
       );
     } catch (_) {}
     return null;
   }
 
-  // ==================== 3. YOUTUBE MUSIC ====================
+  // ==================== 10. GENIUS ====================
+
+  Future<LyricsResult?> _fetchFromGenius(SongItem song) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = _primaryArtist(song);
+    if (cleanTitle.isEmpty) return null;
+
+    final query = '$cleanTitle $artist'.trim();
+    try {
+      final searchUri = Uri.https('genius.com', '/api/search/multi', {
+        'per_page': '5',
+        'q': query,
+      });
+      final searchResp = await _http
+          .get(
+            searchUri,
+            headers: const {
+              'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+              'Accept': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+      if (searchResp.statusCode != 200) return null;
+
+      final decoded = jsonDecode(searchResp.body) as Map<String, dynamic>;
+      final sections = decoded['response']?['sections'] as List<dynamic>? ?? const [];
+
+      String? songUrl;
+      for (final sec in sections) {
+        if (sec is! Map<String, dynamic>) continue;
+        final type = (sec['type'] ?? '').toString();
+        if (type != 'song' && type != 'top_hit') continue;
+        final hits = sec['hits'] as List<dynamic>? ?? const [];
+        for (final hit in hits) {
+          if (hit is! Map<String, dynamic>) continue;
+          if ((hit['type'] ?? '').toString() != 'song') continue;
+          final result = hit['result'] as Map<String, dynamic>?;
+          if (result == null) continue;
+          final url = _readStringField(result, const ['url']);
+          if (url != null && url.contains('genius.com')) {
+            songUrl = url;
+            break;
+          }
+          final path = _readStringField(result, const ['path']);
+          if (path != null) {
+            songUrl = 'https://genius.com$path';
+            break;
+          }
+        }
+        if (songUrl != null) break;
+      }
+
+      if (songUrl == null) return null;
+
+      final pageResp = await _http
+          .get(
+            Uri.parse(songUrl),
+            headers: const {
+              'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+              'Accept': 'text/html',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+      if (pageResp.statusCode != 200) return null;
+
+      final extracted = _extractGeniusLyricsFromHtml(pageResp.body);
+      if (extracted == null || extracted.isEmpty) return null;
+
+      return LyricsResult(
+        plainLyrics: extracted,
+        source: 'Genius',
+        attribution: 'Lyrics via Genius',
+        attributionUrl: songUrl,
+      );
+    } on TimeoutException {
+      return null;
+    } catch (_) {}
+    return null;
+  }
+
+  static String? _extractGeniusLyricsFromHtml(String html) {
+    final openContainerRegex = RegExp(
+      r'<div\b[^>]*data-lyrics-container="true"[^>]*>',
+      caseSensitive: false,
+    );
+    final divTagRegex = RegExp(r'<(/?)div\b[^>]*>', caseSensitive: false);
+
+    final chunks = <String>[];
+    var searchStart = 0;
+    while (true) {
+      final openMatch = openContainerRegex.firstMatch(html.substring(searchStart));
+      if (openMatch == null) break;
+
+      final contentStart = searchStart + openMatch.end;
+      var depth = 1;
+      var contentEnd = -1;
+      for (final tag in divTagRegex.allMatches(html, contentStart)) {
+        final isClosing = tag.group(1) == '/';
+        final isSelfClosing = tag.group(0)!.trimRight().endsWith('/>');
+        if (isClosing) {
+          depth--;
+          if (depth == 0) {
+            contentEnd = tag.start;
+            searchStart = tag.end;
+            break;
+          }
+        } else if (!isSelfClosing) {
+          depth++;
+        }
+      }
+      if (contentEnd < 0) break;
+
+      var fragment = html.substring(contentStart, contentEnd);
+      // Remove Genius header/contributor chrome if embedded inside container
+      fragment = _stripBalancedDivs(
+        fragment,
+        RegExp(
+          r'<div\b[^>]*data-exclude-from-selection="true"[^>]*>',
+          caseSensitive: false,
+        ),
+      );
+      fragment = fragment.replaceAll(
+        RegExp(r'<br\s*/?>', caseSensitive: false),
+        '\n',
+      );
+      fragment = fragment.replaceAll(RegExp(r'<[^>]+>'), '');
+      fragment = _decodeXmlEntities(fragment);
+      final cleaned = fragment
+          .split('\n')
+          .map((l) => l.trimRight())
+          .join('\n')
+          .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+          .trim();
+      if (cleaned.isNotEmpty) {
+        chunks.add(cleaned);
+      }
+    }
+    if (chunks.isEmpty) return null;
+    return chunks.join('\n\n').trim();
+  }
+
+  static String _stripBalancedDivs(String html, RegExp openTagRegex) {
+    final divTagRegex = RegExp(r'<(/?)div\b[^>]*>', caseSensitive: false);
+    var out = html;
+    while (true) {
+      final openMatch = openTagRegex.firstMatch(out);
+      if (openMatch == null) break;
+      var depth = 1;
+      var endIdx = -1;
+      for (final tag in divTagRegex.allMatches(out, openMatch.end)) {
+        final isClosing = tag.group(1) == '/';
+        final isSelfClosing = tag.group(0)!.trimRight().endsWith('/>');
+        if (isClosing) {
+          depth--;
+          if (depth == 0) {
+            endIdx = tag.end;
+            break;
+          }
+        } else if (!isSelfClosing) {
+          depth++;
+        }
+      }
+      if (endIdx < 0) {
+        out = out.replaceRange(openMatch.start, openMatch.end, '');
+      } else {
+        out = out.replaceRange(openMatch.start, endIdx, '');
+      }
+    }
+    return out;
+  }
+
+  // ==================== 11. YOUTUBE MUSIC ====================
 
   Future<LyricsResult?> _fetchFromYouTubeMusic(SongItem song) async {
     try {
@@ -399,13 +1299,14 @@ class LyricsService {
         return LyricsResult(
           plainLyrics: text,
           source: source,
+          attribution: 'Lyrics via $source',
         );
       }
     } catch (_) {}
     return null;
   }
 
-  // ==================== 4. JIOSAAVN ====================
+  // ==================== 12. JIOSAAVN ====================
 
   Future<LyricsResult?> _fetchFromJioSaavn(SongItem song) async {
     try {
@@ -448,7 +1349,7 @@ class LyricsService {
         '_marker': '0',
       });
       final resp = await _http
-          .get(uri, headers: const {'User-Agent': 'DwaniMusic/1.0.0'})
+          .get(uri, headers: const {'User-Agent': _userAgent})
           .timeout(const Duration(seconds: 8));
       if (resp.statusCode != 200) return null;
 
@@ -466,12 +1367,13 @@ class LyricsService {
       return LyricsResult(
         plainLyrics: normalized,
         source: 'JioSaavn',
+        attribution: 'Lyrics via JioSaavn',
       );
     } catch (_) {}
     return null;
   }
 
-  // ==================== 5. LYRICS.OVH ====================
+  // ==================== 13. LYRICS.OVH ====================
 
   Future<LyricsResult?> _fetchFromLyricsOvh(SongItem song) async {
     final cleanTitle = _cleanTitle(song.title);
@@ -483,7 +1385,7 @@ class LyricsService {
       final safeTitle = cleanTitle.replaceAll('/', ' ').trim();
       final uri = Uri.https('api.lyrics.ovh', '/v1/$safeArtist/$safeTitle');
       final resp = await _http
-          .get(uri, headers: const {'User-Agent': 'DwaniMusic/1.0.0'})
+          .get(uri, headers: const {'User-Agent': _userAgent})
           .timeout(const Duration(seconds: 8));
       if (resp.statusCode != 200) return null;
 
@@ -495,21 +1397,238 @@ class LyricsService {
       return LyricsResult(
         plainLyrics: normalized,
         source: 'Lyrics.ovh',
+        attribution: 'Lyrics via Lyrics.ovh',
       );
     } catch (_) {}
     return null;
   }
 
-  // ==================== HELPERS ====================
+  // ==================== PARSING & MATCHING HELPERS ====================
+
+  Future<LyricsResult?> _fetchLyricsFromUrl(
+    String url, {
+    required String source,
+    required String attribution,
+    required String attributionUrl,
+  }) async {
+    final resp = await _http
+        .get(Uri.parse(url), headers: const {'User-Agent': _userAgent})
+        .timeout(const Duration(seconds: 8));
+    if (resp.statusCode != 200) return null;
+    final body = resp.body.trim();
+    if (body.isEmpty) return null;
+    if (body.startsWith('{')) {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        return _parseStructuredLyricsPayload(
+          decoded,
+          source: source,
+          attribution: attribution,
+          attributionUrl: attributionUrl,
+        );
+      }
+    }
+    return _resultFromTtmlOrLrc(
+      body,
+      source: source,
+      attribution: attribution,
+      attributionUrl: attributionUrl,
+    );
+  }
+
+  LyricsResult? _parseStructuredLyricsPayload(
+    Map<String, dynamic> map, {
+    required String source,
+    required String attribution,
+    required String attributionUrl,
+  }) {
+    final ttml = _readStringField(map, const ['ttml', 'ttmlLyrics']);
+    if (ttml != null) {
+      final res = _resultFromTtmlOrLrc(
+        ttml,
+        source: source,
+        attribution: attribution,
+        attributionUrl: attributionUrl,
+      );
+      if (res != null) return res;
+    }
+
+    final lrc = _readStringField(
+      map,
+      const ['lrc', 'syncedLyrics', 'richSyncLyrics'],
+    );
+    if (lrc != null) {
+      final synced = parseLrc(lrc);
+      final plain = _lrcToPlain(lrc);
+      if (synced.isNotEmpty || plain.isNotEmpty) {
+        return LyricsResult(
+          syncedLines: synced,
+          plainLyrics: plain.isNotEmpty ? plain : null,
+          source: source,
+          attribution: attribution,
+          attributionUrl: attributionUrl,
+        );
+      }
+    }
+
+    final generic = _readStringField(map, const ['lyrics']);
+    if (generic != null) {
+      final res = _resultFromTtmlOrLrc(
+        generic,
+        source: source,
+        attribution: attribution,
+        attributionUrl: attributionUrl,
+      );
+      if (res != null) return res;
+    }
+
+    final plain = _readStringField(map, const ['plainLyrics', 'plainLyric']);
+    if (plain != null) {
+      return LyricsResult(
+        plainLyrics: plain,
+        source: source,
+        attribution: attribution,
+        attributionUrl: attributionUrl,
+      );
+    }
+    return null;
+  }
+
+  LyricsResult? _resultFromTtmlOrLrc(
+    String raw, {
+    required String source,
+    required String attribution,
+    required String attributionUrl,
+  }) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('<')) {
+      final synced = parseTtml(trimmed);
+      if (synced.isEmpty) return null;
+      return LyricsResult(
+        syncedLines: synced,
+        plainLyrics: synced.map((l) => l.text).join('\n'),
+        source: source,
+        attribution: attribution,
+        attributionUrl: attributionUrl,
+      );
+    }
+    if (RegExp(r'\[\d{1,2}:\d{2}').hasMatch(trimmed)) {
+      final synced = parseLrc(trimmed);
+      final plain = _lrcToPlain(trimmed);
+      if (synced.isEmpty && plain.isEmpty) return null;
+      return LyricsResult(
+        syncedLines: synced,
+        plainLyrics: plain.isNotEmpty ? plain : null,
+        source: source,
+        attribution: attribution,
+        attributionUrl: attributionUrl,
+      );
+    }
+    return LyricsResult(
+      plainLyrics: trimmed,
+      source: source,
+      attribution: attribution,
+      attributionUrl: attributionUrl,
+    );
+  }
+
+  Map<String, dynamic>? _pickBestTrackCandidate(
+    dynamic decoded, {
+    required String cleanTitle,
+    required String artist,
+    int? durationSeconds,
+  }) {
+    List<Map<String, dynamic>> items = const [];
+    if (decoded is List) {
+      items = decoded.whereType<Map<String, dynamic>>().toList();
+    } else if (decoded is Map<String, dynamic>) {
+      final list = decoded['results'] ?? decoded['data'] ?? decoded['tracks'];
+      if (list is List) {
+        items = list.whereType<Map<String, dynamic>>().toList();
+      } else {
+        return decoded;
+      }
+    }
+    if (items.isEmpty) return null;
+
+    final normTitle = _normalizeCompare(cleanTitle);
+    final normArtist = _normalizeCompare(artist);
+
+    Map<String, dynamic>? best;
+    double bestScore = -1e9;
+    for (final item in items) {
+      var score = 0.0;
+      final itemTitle = _normalizeCompare(
+        _readStringField(item, const ['title', 'songTitle', 'track', 'name']) ?? '',
+      );
+      final itemArtist = _normalizeCompare(
+        _readStringField(item, const ['artist', 'artistName']) ?? '',
+      );
+      if (normTitle.isNotEmpty && itemTitle.isNotEmpty) {
+        if (itemTitle == normTitle) {
+          score += 50;
+        } else if (itemTitle.contains(normTitle) || normTitle.contains(itemTitle)) {
+          score += 25;
+        }
+      }
+      if (normArtist.isNotEmpty && itemArtist.isNotEmpty) {
+        if (itemArtist == normArtist) {
+          score += 40;
+        } else if (itemArtist.contains(normArtist) || normArtist.contains(itemArtist)) {
+          score += 20;
+        }
+      }
+      final rawDur = item['duration'] ?? item['durationSeconds'];
+      if (durationSeconds != null && durationSeconds > 0 && rawDur is num) {
+        final itemSecs = rawDur > 2000 ? rawDur / 1000.0 : rawDur.toDouble();
+        final diff = (itemSecs - durationSeconds).abs();
+        if (diff <= 3.5) {
+          score += 30 - diff;
+        } else {
+          score -= diff;
+        }
+      }
+      if (_readStringField(item, const ['richSyncLyrics', 'syncedLyrics', 'ttml', 'lrc']) != null) {
+        score += 10;
+      }
+      if (best == null || score > bestScore) {
+        best = item;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  static String? _readStringField(
+    Map<String, dynamic> map,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      final val = map[key];
+      if (val is String && val.trim().isNotEmpty) {
+        return val.trim();
+      }
+    }
+    return null;
+  }
+
+  static String _normalizeCompare(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
 
   static List<LyricLine> parseLrc(String lrc) {
     final regex = RegExp(r'\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]');
+    final wordTagRegex = RegExp(r'<\d{1,2}:\d{2}(?:\.\d{1,3})?>');
     final lines = <LyricLine>[];
 
     for (final rawLine in lrc.split('\n')) {
       final matches = regex.allMatches(rawLine).toList();
       if (matches.isEmpty) continue;
-      final text = rawLine.replaceAll(regex, '').trim();
+      final text = rawLine
+          .replaceAll(regex, '')
+          .replaceAll(wordTagRegex, '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
       if (text.isEmpty) continue;
 
       for (final m in matches) {
@@ -526,11 +1645,102 @@ class LyricsService {
     return lines;
   }
 
+  static List<LyricLine> parseTtml(String ttmlXml) {
+    final pRegex = RegExp(
+      r'<p\b([^>]*)>([\s\S]*?)</p>',
+      caseSensitive: false,
+    );
+    final beginAttrRegex = RegExp(
+      r'\bbegin\s*=\s*["\x27]([^"\x27]+)["\x27]',
+      caseSensitive: false,
+    );
+    final lines = <LyricLine>[];
+
+    for (final match in pRegex.allMatches(ttmlXml)) {
+      final attrs = match.group(1) ?? '';
+      final beginMatch = beginAttrRegex.firstMatch(attrs);
+      if (beginMatch == null) continue;
+      final timeMs = _parseTtmlTimestamp(beginMatch.group(1) ?? '');
+      if (timeMs == null) continue;
+
+      var inner = match.group(2) ?? '';
+      inner = inner.replaceAll(
+        RegExp(r'<br\s*/?>', caseSensitive: false),
+        ' ',
+      );
+      inner = inner.replaceAll(RegExp(r'<[^>]+>'), '');
+      inner = _decodeXmlEntities(inner)
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (inner.isEmpty) continue;
+
+      lines.add(LyricLine(timeMs: timeMs, text: inner));
+    }
+
+    lines.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    return lines;
+  }
+
+  static int? _parseTtmlTimestamp(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    if (s.endsWith('ms')) {
+      final v = double.tryParse(s.substring(0, s.length - 2));
+      return v?.round();
+    }
+    if (s.endsWith('s')) {
+      final v = double.tryParse(s.substring(0, s.length - 1));
+      return v != null ? (v * 1000).round() : null;
+    }
+    final parts = s.split(':');
+    if (parts.length == 3) {
+      final h = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      final sec = double.tryParse(parts[2]);
+      if (h == null || m == null || sec == null) return null;
+      return ((h * 3600 + m * 60) * 1000 + sec * 1000).round();
+    }
+    if (parts.length == 2) {
+      final m = int.tryParse(parts[0]);
+      final sec = double.tryParse(parts[1]);
+      if (m == null || sec == null) return null;
+      return (m * 60 * 1000 + sec * 1000).round();
+    }
+    final sec = double.tryParse(s);
+    return sec != null ? (sec * 1000).round() : null;
+  }
+
+  static String _decodeXmlEntities(String input) {
+    var out = input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&#39;', "'")
+        .replaceAll('&#x27;', "'")
+        .replaceAll('&nbsp;', ' ');
+    out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+      final code = int.tryParse(m.group(1)!, radix: 16);
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    });
+    out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final code = int.tryParse(m.group(1)!);
+      return code != null ? String.fromCharCode(code) : m.group(0)!;
+    });
+    return out;
+  }
+
   static String _lrcToPlain(String lrc) {
     final tagRegex = RegExp(r'\[[^\]]*\]');
+    final wordTagRegex = RegExp(r'<\d{1,2}:\d{2}(?:\.\d{1,3})?>');
     final out = <String>[];
     for (final raw in lrc.split('\n')) {
-      final cleaned = raw.replaceAll(tagRegex, '').trim();
+      final cleaned = raw
+          .replaceAll(tagRegex, '')
+          .replaceAll(wordTagRegex, '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
       if (cleaned.isNotEmpty) out.add(cleaned);
     }
     return out.join('\n');
