@@ -51,6 +51,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppUpdateService.instance.onOpenUpdateSheetRequested = () {
+      if (!mounted) return;
+      unawaited(showAppUpdateSheet(context));
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_checkForAppUpdateOnLaunch());
     });
@@ -58,6 +62,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   Future<void> _checkForAppUpdateOnLaunch() async {
     final updater = AppUpdateService.instance;
+    if (await updater.consumePendingOpenUpdateSheet()) {
+      if (!mounted) return;
+      await showAppUpdateSheet(context);
+      return;
+    }
     final res = await updater.checkForUpdates(manual: false);
     if (!mounted) return;
     if (res.updateAvailable && !res.skippedByUser && res.release != null) {
@@ -67,6 +76,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    AppUpdateService.instance.onOpenUpdateSheetRequested = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

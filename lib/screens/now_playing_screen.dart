@@ -146,6 +146,22 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         context.select<DwaniSettingsProvider, bool>(
       (s) => s.fullCoverArtEnabled,
     );
+    final canvasFullCoverEnabled =
+        context.select<DwaniSettingsProvider, bool>(
+      (s) => s.canvasFullCoverEnabled,
+    );
+    final animatedCoverArtEnabled =
+        context.select<DwaniSettingsProvider, bool>(
+      (s) => s.animatedCoverArtEnabled,
+    );
+    final animatedCover =
+        context.select<DwaniPlayerProvider, AnimatedCoverArt?>(
+      (p) => p.animatedCoverArt,
+    );
+    final hasAnimatedCover =
+        animatedCoverArtEnabled && animatedCover != null;
+    final effectiveFullCoverArt =
+        fullCoverArtEnabled || (canvasFullCoverEnabled && hasAnimatedCover);
     final settings = context.read<DwaniSettingsProvider>();
     final player = context.read<DwaniPlayerProvider>();
     final library = context.watch<DwaniLibraryProvider>();
@@ -218,7 +234,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ),
                 ),
               ),
-              if (fullCoverArtEnabled && !isWide)
+              if (effectiveFullCoverArt && !isWide)
                 Positioned.fill(
                   child: _buildFullCoverBackdrop(
                     song: song,
@@ -227,7 +243,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     dimmedForLyrics: _showLyrics,
                   ),
                 ),
-              if (isCyberHud && !(fullCoverArtEnabled && !isWide))
+              if (isCyberHud && !(effectiveFullCoverArt && !isWide))
                 const IgnorePointer(
                   child: CustomPaint(painter: _CyberHudBackdropPainter()),
                 ),
@@ -245,7 +261,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   queueLength: queueLength,
                   hasNext: hasNext,
                   isLiked: isLiked,
-                  fullCoverArtEnabled: fullCoverArtEnabled,
+                  fullCoverArtEnabled: effectiveFullCoverArt,
                   player: player,
                   library: library,
                   settings: settings,
@@ -264,7 +280,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   queueLength: queueLength,
                   hasNext: hasNext,
                   isLiked: isLiked,
-                  fullCoverArtEnabled: fullCoverArtEnabled,
+                  fullCoverArtEnabled: effectiveFullCoverArt,
                   player: player,
                   library: library,
                   settings: settings,
@@ -373,7 +389,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 song,
                 player,
                 queueLength,
-                settings,
               ),
             ),
           ],
@@ -1106,7 +1121,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       song,
                       player,
                       queueLength,
-                      settings,
                     ),
                   ),
                 ],
@@ -2124,25 +2138,23 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ? timing.dur.inMilliseconds
             : (song.durationSeconds ?? 180) * 1000;
 
-        int activeIdx = -1;
-        for (int i = 0; i < lyrics.syncedLines.length; i++) {
-          if (lyrics.syncedLines[i].timeMs <= posMs + 180) {
-            activeIdx = i;
-          } else {
-            break;
-          }
+        final cue = lyrics.resolveCueAt(
+          posMs,
+          totalMs: totalMs,
+          leadMs: 180,
+        );
+        if (cue == null) {
+          return const SizedBox.shrink();
         }
 
-        final displayIdx = activeIdx >= 0 ? activeIdx : 0;
+        final displayIdx = cue.displayIndex;
         final line = lyrics.syncedLines[displayIdx];
-        final startMs = line.timeMs;
-        final endMs = (displayIdx + 1 < lyrics.syncedLines.length)
-            ? lyrics.syncedLines[displayIdx + 1].timeMs
-            : (totalMs > startMs ? totalMs : startMs + 4000);
-        final lineDur = (endMs - startMs).clamp(600, 9000);
-        final rawProgress = activeIdx >= 0
-            ? ((posMs - startMs) / lineDur).clamp(0.0, 1.0)
-            : 0.0;
+        final rawProgress = cue.progress;
+        final switchKey = cue.isInstrumental
+            ? ValueKey(
+                'inline_lyric_${song.videoId}_${cue.isWaitingForWords ? 'wait' : 'inst'}_${cue.activeIndex}_${cue.segmentStartMs}',
+              )
+            : ValueKey('inline_lyric_${song.videoId}_$displayIdx');
 
         return Padding(
           padding: const EdgeInsets.fromLTRB(24, 12, 20, 0),
@@ -2190,7 +2202,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           );
                         },
                         child: TweenAnimationBuilder<double>(
-                          key: ValueKey('inline_lyric_${song.videoId}_$displayIdx'),
+                          key: switchKey,
                           tween: Tween<double>(end: rawProgress),
                           duration: const Duration(milliseconds: 200),
                           builder: (context, progress, _) {
@@ -2205,17 +2217,55 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                   Colors.white.withValues(alpha: 0.45),
                                 ],
                               ).createShader(bounds),
-                              child: Text(
-                                line.text,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.3,
-                                ),
-                              ),
+                              child: cue.isInstrumental
+                                  ? Row(
+                                      key: ValueKey(
+                                        cue.isWaitingForWords
+                                            ? 'inline_lyric_waiting_for_words'
+                                            : 'inline_lyric_instrumental',
+                                      ),
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.music_note_rounded,
+                                          color: Colors.white,
+                                          size: 17,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            cue.isWaitingForWords
+                                                ? 'Waiting for words'
+                                                : 'Instrumental',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 15.5,
+                                              fontWeight: FontWeight.w700,
+                                              fontStyle: FontStyle.italic,
+                                              letterSpacing: 0.3,
+                                              height: 1.3,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        _InstrumentalDots(
+                                          posMs: posMs,
+                                        ),
+                                      ],
+                                    )
+                                  : Text(
+                                      line.text,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 15.5,
+                                        fontWeight: FontWeight.w700,
+                                        height: 1.3,
+                                      ),
+                                    ),
                             );
                           },
                         ),
@@ -2332,26 +2382,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           ),
                         ],
                       ),
-                      child: Builder(
-                        builder: (context) {
-                          final animatedCover = context
-                              .select<DwaniPlayerProvider, AnimatedCoverArt?>(
-                            (p) => p.animatedCoverArt,
-                          );
-                          final animatedEnabled =
-                              context.select<DwaniSettingsProvider, bool>(
-                            (s) => s.animatedCoverArtEnabled,
-                          );
-                          return AnimatedCoverArtwork(
-                            song: song,
-                            animatedCover: animatedCover,
-                            enabled: animatedEnabled,
-                            isPlaying: isPlaying,
-                            size: artSize,
-                            circular: true,
-                            filterQuality: FilterQuality.high,
-                          );
-                        },
+                      child: ArtworkImage(
+                        url: song.highResThumbnail,
+                        previewUrl: song.thumbnailUrl,
+                        fallbackUrls: song.thumbnailFallbacks,
+                        size: artSize,
+                        circular: true,
+                        filterQuality: FilterQuality.high,
                       ),
                     ),
                   ),
@@ -2793,26 +2830,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ),
                   ],
                 ),
-                child: Builder(
-                  builder: (context) {
-                    final animatedCover = context
-                        .select<DwaniPlayerProvider, AnimatedCoverArt?>(
-                      (p) => p.animatedCoverArt,
-                    );
-                    final animatedEnabled =
-                        context.select<DwaniSettingsProvider, bool>(
-                      (s) => s.animatedCoverArtEnabled,
-                    );
-                    return AnimatedCoverArtwork(
-                      song: song,
-                      animatedCover: animatedCover,
-                      enabled: animatedEnabled,
-                      isPlaying: isPlaying,
-                      size: artSize,
-                      borderRadius: 20,
-                      filterQuality: FilterQuality.high,
-                    );
-                  },
+                child: ArtworkImage(
+                  url: song.highResThumbnail,
+                  previewUrl: song.thumbnailUrl,
+                  fallbackUrls: song.thumbnailFallbacks,
+                  size: artSize,
+                  borderRadius: 20,
+                  filterQuality: FilterQuality.high,
                 ),
               ),
             ),
@@ -2883,14 +2907,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         builder: (context, timing, _) {
           final posMs = timing.pos.inMilliseconds;
           final totalMs = timing.dur.inMilliseconds;
-          int activeIdx = -1;
-          for (int i = 0; i < lyrics.syncedLines.length; i++) {
-            if (lyrics.syncedLines[i].timeMs <= posMs + 250) {
-              activeIdx = i;
-            } else {
-              break;
-            }
-          }
+          final cue = lyrics.resolveCueAt(
+            posMs,
+            totalMs: totalMs,
+            leadMs: 250,
+          );
+          final activeIdx = cue?.activeIndex ?? -1;
+          final isInstrumentalNow = cue?.isInstrumental ?? false;
 
           if (activeIdx != _lastActiveLyricIdx && activeIdx >= 0) {
             _lastActiveLyricIdx = activeIdx;
@@ -2932,17 +2955,26 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 );
               }
               final line = lyrics.syncedLines[idx];
-              final isActive = idx == activeIdx;
+              final isActive = idx == activeIdx &&
+                  (!isInstrumentalNow || line.isInstrumental);
+              final isIntroMarker = line.isInstrumental &&
+                  !lyrics.syncedLines.take(idx).any((l) => !l.isInstrumental);
+              final displayText = line.isInstrumental
+                  ? (isIntroMarker ? '♪ Waiting for words' : '♪ Instrumental')
+                  : line.text;
               if (!isActive) {
                 return GestureDetector(
                   onTap: () => player.seekTo(Duration(milliseconds: line.timeMs)),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 11),
                     child: Text(
-                      line.text,
+                      displayText,
                       style: TextStyle(
-                        fontSize: 19,
+                        fontSize: line.isInstrumental ? 16.5 : 19,
                         fontWeight: FontWeight.w700,
+                        fontStyle: line.isInstrumental
+                            ? FontStyle.italic
+                            : FontStyle.normal,
                         color: Colors.white.withValues(alpha: 0.36),
                         height: 1.35,
                       ),
@@ -2952,9 +2984,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               }
 
               final startMs = line.timeMs;
-              final endMs = (idx + 1 < lyrics.syncedLines.length)
-                  ? lyrics.syncedLines[idx + 1].timeMs
-                  : (totalMs > startMs ? totalMs : startMs + 4000);
+              final endMs = line.endTimeMs ??
+                  ((idx + 1 < lyrics.syncedLines.length)
+                      ? lyrics.syncedLines[idx + 1].timeMs
+                      : (totalMs > startMs ? totalMs : startMs + 4000));
               final lineDur = (endMs - startMs).clamp(600, 9000);
               final rawProgress =
                   ((posMs - startMs) / lineDur).clamp(0.0, 1.0);
@@ -2979,10 +3012,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           ],
                         ).createShader(bounds),
                         child: Text(
-                          line.text,
-                          style: const TextStyle(
-                            fontSize: 23,
+                          displayText,
+                          style: TextStyle(
+                            fontSize: line.isInstrumental ? 20 : 23,
                             fontWeight: FontWeight.w800,
+                            fontStyle: line.isInstrumental
+                                ? FontStyle.italic
+                                : FontStyle.normal,
                             color: Colors.white,
                             height: 1.35,
                           ),
@@ -3027,6 +3063,55 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ),
                 ),
               ),
+              if (!isLoadingLyrics && lyrics != null && lyrics.hasSynced)
+                Selector<DwaniPlayerProvider, ({Duration pos, Duration dur})>(
+                  selector: (_, p) => (pos: p.position, dur: p.duration),
+                  builder: (context, timing, _) {
+                    final cue = lyrics.resolveCueAt(
+                      timing.pos.inMilliseconds,
+                      totalMs: timing.dur.inMilliseconds,
+                      leadMs: 250,
+                    );
+                    if (cue == null || !cue.isInstrumental) {
+                      return const SizedBox.shrink();
+                    }
+                    return Container(
+                      margin: const EdgeInsets.only(left: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4EE8FF).withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: const Color(0xFF66EAFF).withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.music_note_rounded,
+                            size: 12,
+                            color: Color(0xFF8EF1FF),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            cue.isWaitingForWords
+                                ? 'Waiting for words'
+                                : 'Instrumental',
+                            style: const TextStyle(
+                              color: Color(0xFF8EF1FF),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               const Spacer(),
               TextButton.icon(
                 onPressed: () => _showLyricsProviderSheet(context, player),
@@ -3262,85 +3347,55 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     SongItem song,
     DwaniPlayerProvider player,
     int queueLength,
-    DwaniSettingsProvider settings,
   ) {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.palette_outlined),
-                  title: const Text('Player Theme'),
-                  trailing: Text(
-                    settings.playerTheme.label,
-                    style: const TextStyle(
-                      color: DwaniColors.auroraCyan,
-                      fontWeight: FontWeight.w700,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.radio_rounded),
+                title: const Text('Start Radio'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  player.startRadio(song);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Started radio based on ${song.title}'),
                     ),
-                  ),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    showPlayerThemePickerSheet(context, settings);
-                  },
-                ),
-                SwitchListTile(
-                  secondary: const Icon(Icons.fullscreen_rounded),
-                  title: const Text('Full Cover Art'),
-                  subtitle: const Text(
-                    'Edge-to-edge cover instead of a square sleeve',
-                  ),
-                  value: settings.fullCoverArtEnabled,
-                  onChanged: (val) {
-                    setSheetState(() {});
-                    settings.setFullCoverArtEnabled(val);
-                  },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.radio_rounded),
-                  title: const Text('Start Radio'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    player.startRadio(song);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Started radio based on ${song.title}'),
-                      ),
-                    );
-                  },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.queue_music_rounded),
-                  title: Text('Queue ($queueLength)'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _showQueueSheet(context, player);
-                  },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.bedtime_outlined),
-                  title: const Text('Sleep Timer'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _showSleepTimerSheet(context, player);
-                  },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.more_horiz_rounded),
-                  title: const Text('Song Options'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    showSongActionsSheet(context, song);
-                  },
-                ),
-              ],
-            ),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.queue_music_rounded),
+                title: Text('Queue ($queueLength)'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showQueueSheet(context, player);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.bedtime_outlined),
+                title: const Text('Sleep Timer'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showSleepTimerSheet(context, player);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.more_horiz_rounded),
+                title: const Text('Song Options'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  showSongActionsSheet(context, song);
+                },
+              ),
+            ],
           ),
         ),
       ),
@@ -4946,5 +5001,33 @@ class _CyberFooterBracketPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _InstrumentalDots extends StatelessWidget {
+  final int posMs;
+
+  const _InstrumentalDots({required this.posMs});
+
+  @override
+  Widget build(BuildContext context) {
+    final phase = (posMs / 280.0);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(3, (i) {
+        final wave = 0.5 + 0.5 * math.sin(phase - i * 1.15);
+        final size = 4.0 + wave * 2.2;
+        final alpha = 0.45 + wave * 0.55;
+        return Container(
+          width: size,
+          height: size,
+          margin: EdgeInsets.only(right: i == 2 ? 0 : 3.5),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.white.withValues(alpha: alpha),
+          ),
+        );
+      }),
+    );
+  }
 }
 

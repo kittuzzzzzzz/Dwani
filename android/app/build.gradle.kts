@@ -27,8 +27,6 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["redirectSchemeName"] = "dwani-spotify"
-        manifestPlaceholders["redirectHostName"] = "callback"
     }
 
     buildTypes {
@@ -56,10 +54,4 @@ kotlin {
 
 flutter {
     source = "../.."
-}
-
-dependencies {
-    implementation(files("libs/spotify-app-remote-release-0.8.0.aar"))
-    implementation("com.spotify.android:auth:2.1.0")
-    implementation("com.google.code.gson:gson:2.10.1")
 }

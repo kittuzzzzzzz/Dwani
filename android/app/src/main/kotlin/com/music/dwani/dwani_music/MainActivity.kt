@@ -1,6 +1,9 @@
 package com.music.dwani.dwani_music
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -15,6 +18,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.webkit.CookieManager
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -35,6 +39,11 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         private const val SHAKE_CHANNEL = "com.music.dwani.dwani_music/shake_detector"
         private const val VISUALIZER_CHANNEL = "com.music.dwani.dwani_music/visualizer"
         private const val APP_UPDATER_CHANNEL = "com.music.dwani.dwani_music/app_updater"
+        private const val UPDATE_NOTIFICATION_CHANNEL_ID = "dwani_app_updates"
+        private const val UPDATE_PROGRESS_CHANNEL_ID = "dwani_app_updates_progress"
+        private const val UPDATE_NOTIFICATION_ID = 4901
+        private const val EXTRA_OPEN_UPDATE_SHEET =
+            "com.music.dwani.dwani_music.OPEN_UPDATE_SHEET"
         private const val EQ_PANEL_REQUEST = 4202
         private const val NOTIFICATION_PERMISSION_REQUEST = 4203
         private const val RECORD_AUDIO_PERMISSION_REQUEST = 4204
@@ -52,7 +61,8 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
 
     private var shakeChannel: MethodChannel? = null
     private var widgetChannel: MethodChannel? = null
-    private var spotifySdkBridge: SpotifySdkBridge? = null
+    private var updaterChannel: MethodChannel? = null
+    private var pendingOpenUpdateSheet: Boolean = false
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
     private var shakeEnabled: Boolean = false
@@ -73,9 +83,14 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                         val url = call.argument<String>("url") ?: "https://music.youtube.com"
                         val cookieManager = CookieManager.getInstance()
                         cookieManager.flush()
-                        val musicCookies = cookieManager.getCookie(url) ?: ""
-                        val rootCookies = cookieManager.getCookie("https://.youtube.com") ?: ""
-                        val merged = mergeCookies(musicCookies, rootCookies)
+                        val primaryCookies = cookieManager.getCookie(url) ?: ""
+                        val rootDomainUrl = if (url.contains("jiosaavn.com", ignoreCase = true)) {
+                            "https://.jiosaavn.com"
+                        } else {
+                            "https://.youtube.com"
+                        }
+                        val rootCookies = cookieManager.getCookie(rootDomainUrl) ?: ""
+                        val merged = mergeCookies(primaryCookies, rootCookies)
                         result.success(merged)
                     }
                     "clearCookies" -> {
@@ -206,16 +221,6 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
             }
         }
 
-        val spotifyChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            SpotifySdkBridge.CHANNEL_NAME,
-        )
-        val bridge = SpotifySdkBridge(this, spotifyChannel)
-        spotifySdkBridge = bridge
-        spotifyChannel.setMethodCallHandler { call, result ->
-            bridge.handleMethodCall(call, result)
-        }
-
         val visChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             VISUALIZER_CHANNEL,
@@ -269,10 +274,14 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
             DwaniWidgetBridge.handleMethodCall(this, call, result)
         }
 
-        MethodChannel(
+        captureUpdateSheetExtra(intent)
+
+        val appUpdaterChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             APP_UPDATER_CHANNEL,
-        ).setMethodCallHandler { call, result ->
+        )
+        updaterChannel = appUpdaterChannel
+        appUpdaterChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getAppVersion" -> {
                     result.success(buildAppVersionMap())
@@ -291,8 +300,44 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                     val url = call.argument<String>("url") ?: ""
                     result.success(openExternalUrl(url))
                 }
+                "consumePendingOpenUpdateSheet" -> {
+                    val pending = pendingOpenUpdateSheet
+                    pendingOpenUpdateSheet = false
+                    result.success(pending)
+                }
+                "showUpdateAvailableNotification" -> {
+                    val versionName = call.argument<String>("versionName") ?: ""
+                    val title = call.argument<String>("title") ?: ""
+                    val body = call.argument<String>("body") ?: ""
+                    result.success(
+                        showUpdateAvailableNotification(versionName, title, body),
+                    )
+                }
+                "showUpdateDownloadProgressNotification" -> {
+                    val versionName = call.argument<String>("versionName") ?: ""
+                    val progress = call.argument<Int>("progress") ?: 0
+                    result.success(
+                        showUpdateDownloadProgressNotification(versionName, progress),
+                    )
+                }
+                "showUpdateReadyNotification" -> {
+                    val versionName = call.argument<String>("versionName") ?: ""
+                    result.success(showUpdateReadyNotification(versionName))
+                }
+                "cancelUpdateNotification" -> {
+                    cancelUpdateNotification()
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (captureUpdateSheetExtra(intent)) {
+            updaterChannel?.invokeMethod("openUpdateSheet", null)
         }
     }
 
@@ -418,10 +463,10 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
             DwaniWidgetBridge.detach(it)
         }
         widgetChannel = null
+        updaterChannel?.setMethodCallHandler(null)
+        updaterChannel = null
         unregisterShakeSensor()
         stopNativeVisualizer()
-        spotifySdkBridge?.dispose()
-        spotifySdkBridge = null
         super.onDestroy()
     }
 
@@ -540,14 +585,6 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                     "level" to level,
                 ),
             )
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (spotifySdkBridge?.handleActivityResult(requestCode, resultCode, data) == true) {
-            return
         }
     }
 
@@ -672,5 +709,131 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    private fun captureUpdateSheetExtra(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val open = intent.getBooleanExtra(EXTRA_OPEN_UPDATE_SHEET, false)
+        if (open) {
+            pendingOpenUpdateSheet = true
+            intent.removeExtra(EXTRA_OPEN_UPDATE_SHEET)
+        }
+        return open
+    }
+
+    private fun ensureUpdateNotificationChannels(nm: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (nm.getNotificationChannel(UPDATE_NOTIFICATION_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    UPDATE_NOTIFICATION_CHANNEL_ID,
+                    "App Updates",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "Notifications when a new version of Dwani is available"
+                }
+                nm.createNotificationChannel(channel)
+            }
+            if (nm.getNotificationChannel(UPDATE_PROGRESS_CHANNEL_ID) == null) {
+                val progressChannel = NotificationChannel(
+                    UPDATE_PROGRESS_CHANNEL_ID,
+                    "App Update Downloads",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Progress notifications while downloading a Dwani update"
+                    setSound(null, null)
+                }
+                nm.createNotificationChannel(progressChannel)
+            }
+        }
+    }
+
+    private fun createOpenUpdatePendingIntent(): PendingIntent {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_UPDATE_SHEET, true)
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_IMMUTABLE
+            } else {
+                0
+            }
+        return PendingIntent.getActivity(this, 4901, launchIntent, piFlags)
+    }
+
+    private fun showUpdateAvailableNotification(
+        versionName: String,
+        title: String,
+        body: String,
+    ): Boolean {
+        if (!hasPostNotificationPermission()) return false
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        ensureUpdateNotificationChannels(nm)
+        val label = versionName.trim().ifEmpty { "New version" }
+        val notifTitle = title.trim().ifEmpty { "Dwani $label Available" }
+        val notifBody = body.trim().ifEmpty {
+            "A new version of Dwani ($label) is available. Tap to update."
+        }
+        val builder = NotificationCompat.Builder(this, UPDATE_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(notifTitle)
+            .setContentText(notifBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(notifBody))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .setContentIntent(createOpenUpdatePendingIntent())
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+        nm.notify(UPDATE_NOTIFICATION_ID, builder.build())
+        return true
+    }
+
+    private fun showUpdateDownloadProgressNotification(
+        versionName: String,
+        progress: Int,
+    ): Boolean {
+        if (!hasPostNotificationPermission()) return false
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        ensureUpdateNotificationChannels(nm)
+        val pct = progress.coerceIn(0, 100)
+        val label = versionName.trim().ifEmpty { "update" }
+        val builder = NotificationCompat.Builder(this, UPDATE_PROGRESS_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Downloading Dwani $label")
+            .setContentText("$pct% downloaded")
+            .setProgress(100, pct, pct <= 0)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(createOpenUpdatePendingIntent())
+        nm.notify(UPDATE_NOTIFICATION_ID, builder.build())
+        return true
+    }
+
+    private fun showUpdateReadyNotification(versionName: String): Boolean {
+        if (!hasPostNotificationPermission()) return false
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        ensureUpdateNotificationChannels(nm)
+        val label = versionName.trim().ifEmpty { "Update" }
+        val builder = NotificationCompat.Builder(this, UPDATE_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Dwani $label Ready to Install")
+            .setContentText("Download complete. Tap to install the update.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(createOpenUpdatePendingIntent())
+            .setOngoing(false)
+            .setAutoCancel(true)
+        nm.notify(UPDATE_NOTIFICATION_ID, builder.build())
+        return true
+    }
+
+    private fun cancelUpdateNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return
+        nm.cancel(UPDATE_NOTIFICATION_ID)
     }
 }

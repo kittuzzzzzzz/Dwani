@@ -3,13 +3,13 @@ import 'dart:ui' show lerpDouble;
 import 'package:material_ui/material_ui.dart';
 
 enum DwaniThemeMode {
+  arcticBlue('Arctic Sapphire', 'Deep cobalt & ice blue frosted glass'),
   cyberPulse('Cyber Pulse', 'Obsidian cyber HUD with electric cyan & neon magenta glow'),
   dark('Dark Glassmorphism', 'Aurora midnight glass with cyan & violet glow'),
   midnightViolet('Midnight Violet', 'Deep indigo & neon magenta glassmorphism'),
   emeraldGlass('Emerald Aurora', 'Oceanic teal & emerald aurora glass'),
   crimsonGlass('Crimson Velvet', 'Obsidian rose & ruby aurora glassmorphism'),
   sunsetAmber('Sunset Amber', 'Warm espresso & golden amber aurora glass'),
-  arcticBlue('Arctic Sapphire', 'Deep cobalt & ice blue frosted glass'),
   amoled('AMOLED Black', 'Pure black glassmorphism for OLED displays'),
   light('Light', 'Clean bright frosted glass surface');
 
@@ -123,7 +123,7 @@ class DwaniGlassTheme extends ThemeExtension<DwaniGlassTheme> {
     final theme = Theme.of(context);
     if (theme.brightness == Brightness.light) return light;
     if (theme.scaffoldBackgroundColor == Colors.black) return amoled;
-    return cyberPulse;
+    return arcticBlue;
   }
 
   static DwaniGlassTheme forMode(DwaniThemeMode mode) {

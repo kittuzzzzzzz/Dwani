@@ -3,14 +3,14 @@ import 'package:provider/provider.dart';
 
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
-import '../services/jiosaavn_service.dart';
+import '../services/app_update_service.dart';
 import '../services/ytmusic_service.dart';
 import '../theme/dwani_theme.dart';
+import '../widgets/app_update_sheet.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
 import '../widgets/section_widgets.dart';
 import 'detail_screens.dart';
-import 'jiosaavn_screen.dart';
 import 'ytm_signin_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -24,7 +24,6 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   HomeFeedData? _feed;
-  JioSaavnHomeFeed? _saavnFeed;
   bool _isLoading = true;
   bool _isLoadingChart = false;
   String? _error;
@@ -76,8 +75,6 @@ class _HomeScreenState extends State<HomeScreen> {
       _error = null;
     });
 
-    _loadJioSaavn(category: _selectedMoodIdx == 0 ? 'Trending' : chip.label);
-
     try {
       final data = await YtMusicService.instance.getHomeFeed(
         countryCode: country,
@@ -95,17 +92,6 @@ class _HomeScreenState extends State<HomeScreen> {
         _error = 'Could not load YouTube Music feed. Check your connection.';
         _isLoading = false;
       });
-    }
-  }
-
-  Future<void> _loadJioSaavn({String category = 'Trending'}) async {
-    try {
-      final data =
-          await JioSaavnService.instance.getExploreFeed(category: category);
-      if (!mounted) return;
-      setState(() => _saavnFeed = data);
-    } catch (_) {
-      // Non-blocking: YouTube Music feed remains functional if JioSaavn is unreachable.
     }
   }
 
@@ -271,15 +257,46 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
                 actions: [
-                  AuroraGlassIconButton(
-                    tooltip: 'Settings',
-                    icon: Icons.settings_outlined,
-                    iconSize: 20,
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const SettingsScreen(),
-                        ),
+                  ListenableBuilder(
+                    listenable: AppUpdateService.instance,
+                    builder: (context, _) {
+                      final hasUpdate = AppUpdateService.instance.hasUpdate;
+                      return Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          AuroraGlassIconButton(
+                            tooltip: 'Settings',
+                            icon: Icons.settings_outlined,
+                            iconSize: 20,
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const SettingsScreen(),
+                                ),
+                              );
+                            },
+                          ),
+                          if (hasUpdate)
+                            Positioned(
+                              right: 5,
+                              top: 5,
+                              child: IgnorePointer(
+                                child: Container(
+                                  key: const ValueKey('home_update_badge_dot'),
+                                  width: 9,
+                                  height: 9,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: glass.accentPrimary,
+                                    border: Border.all(
+                                      color: theme.scaffoldBackgroundColor,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       );
                     },
                   ),
@@ -312,6 +329,128 @@ class _HomeScreenState extends State<HomeScreen> {
                       );
                     },
                   ),
+                ),
+              ),
+              // In-App Update Notification Banner
+              SliverToBoxAdapter(
+                child: ListenableBuilder(
+                  listenable: AppUpdateService.instance,
+                  builder: (context, _) {
+                    final updater = AppUpdateService.instance;
+                    final release = updater.availableRelease;
+                    if (!updater.hasUpdate ||
+                        updater.isUpdateBannerDismissed ||
+                        release == null) {
+                      return const SizedBox.shrink();
+                    }
+                    final isReady =
+                        updater.status == AppUpdateStatus.readyToInstall;
+                    final isDownloading =
+                        updater.status == AppUpdateStatus.downloading;
+                    final subtitle = isDownloading
+                        ? 'Downloading ${(updater.downloadProgress * 100).round()}%'
+                        : isReady
+                            ? 'Downloaded • Tap to install'
+                            : 'New release ${release.displayVersion} is ready';
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          key: const ValueKey('home_update_banner'),
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () => showAppUpdateSheet(context),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(16),
+                              color: isDark
+                                  ? glass.glassControlFill
+                                  : theme.cardColor,
+                              border: Border.all(
+                                color: glass.accentPrimary.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    gradient: LinearGradient(
+                                      colors: glass.activePillGradient,
+                                    ),
+                                  ),
+                                  child: const Icon(
+                                    Icons.system_update_rounded,
+                                    color: Colors.black,
+                                    size: 18,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Update Available • ${release.displayVersion}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w800,
+                                          color: isDark ? Colors.white : null,
+                                        ),
+                                      ),
+                                      Text(
+                                        subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: glass.accentPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => showAppUpdateSheet(context),
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: glass.accentPrimary,
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: Text(
+                                    isReady ? 'Install' : 'Update',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                if (!release.mandatory)
+                                  IconButton(
+                                    tooltip: 'Dismiss',
+                                    visualDensity: VisualDensity.compact,
+                                    iconSize: 18,
+                                    color: isDark
+                                        ? Colors.white.withValues(alpha: 0.55)
+                                        : theme.colorScheme.onSurfaceVariant,
+                                    onPressed: updater.dismissUpdateBanner,
+                                    icon: const Icon(Icons.close_rounded),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
                 if (_selectedMoodIdx == 0)
@@ -355,26 +494,10 @@ class _HomeScreenState extends State<HomeScreen> {
                               style: theme.textTheme.bodyLarge,
                             ),
                             const SizedBox(height: 16),
-                            Wrap(
-                              spacing: 10,
-                              children: [
-                                FilledButton.icon(
-                                  onPressed: _loadHome,
-                                  icon: const Icon(Icons.refresh_rounded),
-                                  label: const Text('Retry'),
-                                ),
-                                OutlinedButton.icon(
-                                  onPressed: () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) => const JioSaavnScreen(),
-                                      ),
-                                    );
-                                  },
-                                  icon: const Icon(Icons.music_video_rounded),
-                                  label: const Text('Open JioSaavn'),
-                                ),
-                              ],
+                            FilledButton.icon(
+                              onPressed: _loadHome,
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Retry'),
                             ),
                           ],
                         ),
@@ -465,24 +588,6 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ? 'Top Mixes for You'
                                 : '${YtMusicService.homeMoodChips[_selectedMoodIdx].label} Playlists',
                             cards: _feed!.featuredPlaylists,
-                          ),
-                        ),
-                      if (_saavnFeed != null && _saavnFeed!.songs.isNotEmpty)
-                        QuickPicksSection(
-                          section: HomeSection(
-                            title: 'JioSaavn Trending',
-                            subtitle: '320 KBPS AAC',
-                            songs: _saavnFeed!.songs,
-                            isQuickPicks: true,
-                          ),
-                        ),
-                      if (_saavnFeed != null &&
-                          _saavnFeed!.playlists.isNotEmpty)
-                        HomeCarouselSection(
-                          section: HomeSection(
-                            title: 'JioSaavn Playlists',
-                            subtitle: 'JIOSAAVN',
-                            cards: _saavnFeed!.playlists,
                           ),
                         ),
                       if (_selectedMoodIdx == 0) ...[

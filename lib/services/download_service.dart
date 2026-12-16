@@ -8,7 +8,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
-import 'jiosaavn_service.dart';
 import 'lossless_module_service.dart';
 import 'ytmusic_service.dart';
 
@@ -195,48 +194,11 @@ class DownloadService {
         return moduleStream;
       }
     }
-    if (JioSaavnService.isSaavnSongId(song.videoId)) {
-      try {
-        return await JioSaavnService.instance.getAudioStreamInfo(
-          song.videoId,
-          quality: quality,
-        );
-      } catch (_) {
-        final query = '${song.title} ${song.artistText}'.trim();
-        final ytResults = await YtMusicService.instance.search(
-          query,
-          filter: SearchFilter.songs,
-        );
-        if (ytResults.songs.isNotEmpty) {
-          return YtMusicService.instance.getAudioStreamInfo(
-            ytResults.songs.first.videoId,
-            quality: quality,
-            format: format,
-          );
-        }
-        rethrow;
-      }
-    }
-    try {
-      return await YtMusicService.instance.getAudioStreamInfo(
-        song.videoId,
-        quality: quality,
-        format: format,
-      );
-    } catch (_) {
-      final query = '${song.title} ${song.artistText}'.trim();
-      final saavnResults = await JioSaavnService.instance.searchSongs(
-        query,
-        limit: 3,
-      );
-      if (saavnResults.isNotEmpty) {
-        return JioSaavnService.instance.getAudioStreamInfo(
-          saavnResults.first.videoId,
-          quality: quality,
-        );
-      }
-      rethrow;
-    }
+    return YtMusicService.instance.getAudioStreamInfo(
+      song.videoId,
+      quality: quality,
+      format: format,
+    );
   }
 
   static String _extensionFor(AudioStreamInfo info) {

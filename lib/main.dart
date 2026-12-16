@@ -5,7 +5,6 @@ import 'package:dwani_music/providers/dwani_provider.dart';
 import 'package:dwani_music/screens/main_shell.dart';
 import 'package:dwani_music/services/app_update_service.dart';
 import 'package:dwani_music/services/dwani_audio_handler.dart';
-import 'package:dwani_music/services/jiosaavn_service.dart';
 import 'package:dwani_music/services/lossless_module_service.dart';
 import 'package:dwani_music/theme/dwani_theme.dart';
 
@@ -18,12 +17,13 @@ Future<void> main() async {
   final library = DwaniLibraryProvider();
   final auth = DwaniAuthProvider();
   final spotify = DwaniSpotifyProvider();
+  final jioSaavn = DwaniJioSaavnProvider();
   await Future.wait([
     settings.load(),
     library.load(),
     auth.load(),
     spotify.load(),
-    JioSaavnService.instance.loadConfig(),
+    jioSaavn.load(),
     LosslessModuleService.instance.loadConfig(),
     AppUpdateService.instance.loadConfig(),
   ]);
@@ -38,6 +38,7 @@ Future<void> main() async {
       library: library,
       auth: auth,
       spotify: spotify,
+      jioSaavn: jioSaavn,
     ),
   );
 }
@@ -47,6 +48,7 @@ class DwaniApp extends StatelessWidget {
   final DwaniLibraryProvider library;
   final DwaniAuthProvider? auth;
   final DwaniSpotifyProvider? spotify;
+  final DwaniJioSaavnProvider? jioSaavn;
 
   const DwaniApp({
     super.key,
@@ -54,6 +56,7 @@ class DwaniApp extends StatelessWidget {
     required this.library,
     this.auth,
     this.spotify,
+    this.jioSaavn,
   });
 
   @override
@@ -70,6 +73,10 @@ class DwaniApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: spotify!)
         else
           ChangeNotifierProvider(create: (_) => DwaniSpotifyProvider()),
+        if (jioSaavn != null)
+          ChangeNotifierProvider.value(value: jioSaavn!)
+        else
+          ChangeNotifierProvider(create: (_) => DwaniJioSaavnProvider()),
         ChangeNotifierProvider(
           create: (_) => DwaniPlayerProvider(
             library: library,

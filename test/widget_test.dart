@@ -17,12 +17,14 @@ import 'package:dwani_music/providers/dwani_provider.dart';
 import 'package:dwani_music/screens/detail_screens.dart';
 import 'package:dwani_music/screens/home_screen.dart';
 import 'package:dwani_music/screens/jiosaavn_screen.dart';
+import 'package:dwani_music/screens/jiosaavn_signin_screen.dart';
 import 'package:dwani_music/screens/library_screen.dart';
 import 'package:dwani_music/screens/now_playing_screen.dart';
 import 'package:dwani_music/screens/search_screen.dart';
 import 'package:dwani_music/screens/spotify_screen.dart';
 import 'package:dwani_music/screens/ytm_signin_screen.dart';
 import 'package:dwani_music/services/animated_cover_service.dart';
+import 'package:dwani_music/services/app_update_service.dart';
 import 'package:dwani_music/services/audio_visualizer_service.dart';
 import 'package:dwani_music/services/background_playback_service.dart';
 import 'package:dwani_music/services/download_service.dart';
@@ -527,6 +529,133 @@ void main() {
     await tester.pump();
   });
 
+  test('LyricsService and LyricsResult detect Waiting for words at intro and Instrumental BGM breaks',
+      () {
+    const lrc = '''
+[00:10.00]Opening vocal line
+[00:14.00]
+[00:26.00]♪
+[00:34.00]Chorus line after break
+[00:54.00]Final vocal line
+''';
+    final lines = LyricsService.parseLrc(lrc);
+    expect(lines.length, 4);
+    expect(lines[0].endTimeMs, 14000);
+    expect(lines[1].isInstrumental, isTrue);
+
+    final result = LyricsResult(syncedLines: lines);
+    // Starting BGM at 2s and 9s before 10s first lyric -> Waiting for words
+    final introEarly = result.resolveCueAt(2000, totalMs: 75000);
+    expect(introEarly?.isInstrumental, isTrue);
+    expect(introEarly?.isWaitingForWords, isTrue);
+    final introLate = result.resolveCueAt(9000, totalMs: 75000);
+    expect(introLate?.isInstrumental, isTrue);
+    expect(introLate?.isWaitingForWords, isTrue);
+
+    // Active vocal line at 11.5s
+    final vocalCue = result.resolveCueAt(11500, totalMs: 75000);
+    expect(vocalCue?.isInstrumental, isFalse);
+    expect(vocalCue?.isWaitingForWords, isFalse);
+    expect(vocalCue?.displayIndex, 0);
+
+    // Explicit LRC end-timestamp BGM break at 18s (between 14s end and 26s next) -> Instrumental
+    final breakCue = result.resolveCueAt(18000, totalMs: 75000);
+    expect(breakCue?.isInstrumental, isTrue);
+    expect(breakCue?.isWaitingForWords, isFalse);
+
+    // Explicit ♪ instrumental marker at 28s
+    final markerCue = result.resolveCueAt(28000, totalMs: 75000);
+    expect(markerCue?.isInstrumental, isTrue);
+    expect(markerCue?.isWaitingForWords, isFalse);
+
+    // Long implicit gap (20s between 34s and 54s) -> Instrumental at 44s
+    expect(result.resolveCueAt(44000, totalMs: 75000)?.isInstrumental, isTrue);
+    // Outro BGM after final vocal line at 66s (track ends 75s) -> Instrumental
+    final outroCue = result.resolveCueAt(66000, totalMs: 75000);
+    expect(outroCue?.isInstrumental, isTrue);
+    expect(outroCue?.isWaitingForWords, isFalse);
+  });
+
+  testWidgets('NowPlayingScreen inline lyric preview shows Waiting for words at intro and Instrumental during BGM interludes',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = DwaniSettingsProvider();
+    final library = DwaniLibraryProvider();
+    await settings.load();
+    await library.load();
+
+    final player = DwaniPlayerProvider(library: library, settings: settings);
+    addTearDown(player.dispose);
+
+    const song = SongItem(
+      videoId: 'bgm_lyric_1',
+      title: 'Instrumental Break Song',
+      artists: [ArtistRef(name: 'Composer')],
+      thumbnailUrl: '',
+      durationSeconds: 90,
+    );
+    const lyrics = LyricsResult(
+      syncedLines: [
+        LyricLine(timeMs: 12000, endTimeMs: 16000, text: 'First sung verse'),
+        LyricLine(timeMs: 36000, text: 'Second sung verse'),
+      ],
+    );
+
+    // 1. Starting BGM (pos = 3s, first lyric at 12s) -> shows Waiting for words in preview
+    player.debugSetQueue([song], currentIndex: 0);
+    player.debugSetLyrics(lyrics, position: const Duration(seconds: 3));
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+          ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+          ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+        ],
+        child: const MaterialApp(home: NowPlayingScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 280));
+
+    expect(
+      find.byKey(const ValueKey('inline_lyric_waiting_for_words')),
+      findsOneWidget,
+    );
+    expect(find.text('Waiting for words'), findsOneWidget);
+    expect(find.text('First sung verse'), findsNothing);
+
+    // 2. Vocal starts at 13s -> shows First sung verse
+    player.debugSetLyrics(lyrics, position: const Duration(seconds: 13));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('First sung verse'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('inline_lyric_waiting_for_words')),
+      findsNothing,
+    );
+
+    // 3. Interlude BGM at 24s (after 16s end, before 36s second verse) -> shows Instrumental
+    player.debugSetLyrics(lyrics, position: const Duration(seconds: 24));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byKey(const ValueKey('inline_lyric_instrumental')), findsOneWidget);
+    expect(find.text('Instrumental'), findsOneWidget);
+
+    // Tapping Instrumental preview opens full synced lyrics view with Instrumental status pill
+    await tester.tap(find.byKey(const ValueKey('inline_lyric_instrumental')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+
+    expect(find.byKey(const ValueKey('lyrics_synced')), findsOneWidget);
+    expect(find.text('Instrumental'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   test('DwaniSettingsProvider persists Liquid Glass setting and respects Android 12+ support',
       () async {
     SharedPreferences.setMockInitialValues({});
@@ -848,6 +977,17 @@ void main() {
 
   testWidgets('NowPlayingScreen supports swipe skip, double-tap seek/like, swipe up lyrics, and swipe down dismiss',
       (WidgetTester tester) async {
+    SpotifyService.instance.debugClient =
+        MockClient((_) async => http.Response('{}', 404));
+    AnimatedCoverService.instance.debugClient =
+        MockClient((_) async => http.Response('{}', 404));
+    addTearDown(() {
+      SpotifyService.instance.debugClient = null;
+      AnimatedCoverService.instance.debugClient = null;
+      AnimatedCoverService.instance.clearCache();
+      SpotifyService.instance.debugResetSpDcCache();
+    });
+
     SharedPreferences.setMockInitialValues({});
     final settings = DwaniSettingsProvider();
     final library = DwaniLibraryProvider();
@@ -1246,7 +1386,17 @@ void main() {
       (WidgetTester tester) async {
     TestWidgetsFlutterBinding.ensureInitialized();
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    SpotifyService.instance.debugClient =
+        MockClient((_) async => http.Response('{}', 404));
+    AnimatedCoverService.instance.debugClient =
+        MockClient((_) async => http.Response('{}', 404));
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      SpotifyService.instance.debugClient = null;
+      AnimatedCoverService.instance.debugClient = null;
+      AnimatedCoverService.instance.clearCache();
+      SpotifyService.instance.debugResetSpDcCache();
+    });
 
     SharedPreferences.setMockInitialValues({});
     final settings = DwaniSettingsProvider();
@@ -1559,125 +1709,62 @@ void main() {
     expect(cached.clientTag, 'ANDROID_SDKLESS');
   });
 
-  test('DwaniSpotifyProvider bridges native Spotify SDK channel, persists config, and plays in Dwani',
+  test('DwaniSpotifyProvider connects via sp_dc cookie, persists config, and signs out',
       () async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-
-    const channel = MethodChannel('com.music.dwani.dwani_music/spotify_sdk');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    final recordedCalls = <MethodCall>[];
-    bool connectedState = false;
-
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      recordedCalls.add(call);
-      switch (call.method) {
-        case 'isSpotifyInstalled':
-          return <String, dynamic>{
-            'installed': true,
-            'packageName': 'com.spotify.music',
-          };
-        case 'isConnected':
-          return connectedState;
-        case 'authorize':
-          return <String, dynamic>{
-            'accessToken': 'test-spotify-token',
-            'expiresIn': 3600,
-          };
-        case 'connect':
-          connectedState = true;
-          return <String, dynamic>{'connected': true};
-        case 'disconnect':
-          connectedState = false;
-          return true;
-        case 'getUserCapabilities':
-          return <String, dynamic>{'canPlayOnDemand': true};
-        case 'getPlayerState':
-          return <String, dynamic>{
-            'trackName': 'Midnight City',
-            'trackUri': 'spotify:track:123',
-            'artistName': 'M83',
-            'albumName': 'Hurry Up',
-            'durationMs': 243000,
-            'positionMs': 12000,
-            'isPaused': false,
-            'isShuffling': false,
-            'repeatMode': 'off',
-          };
-        case 'getRecommendedItems':
-          return <Map<String, dynamic>>[
-            <String, dynamic>{
-              'id': 'rec1',
-              'uri': 'spotify:playlist:rec1',
-              'title': 'Daily Mix 1',
-              'subtitle': 'M83, Kavinsky',
-              'playable': true,
-              'hasChildren': true,
-            },
-          ];
-        case 'playUri':
-        case 'pause':
-        case 'resume':
-        case 'skipNext':
-        case 'seekTo':
-          return true;
+    SpotifyService.instance.debugResetSpDcCache();
+    SpotifyService.instance.debugClient = MockClient((req) async {
+      if (req.url.host == 'open.spotify.com') {
+        return http.Response(
+          jsonEncode({
+            'accessToken': 'spdc_test_token',
+            'accessTokenExpirationTimestampMs':
+                DateTime.now().millisecondsSinceEpoch + 3600 * 1000,
+            'isAnonymous': false,
+          }),
+          200,
+        );
       }
-      return null;
+      if (req.url.path == '/v1/me') {
+        return http.Response(
+          jsonEncode({'id': 'u1', 'display_name': 'Test Listener'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v1/me/playlists' || req.url.path == '/v1/me/tracks') {
+        return http.Response(jsonEncode({'items': []}), 200);
+      }
+      return http.Response('{}', 404);
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    addTearDown(() {
+      SpotifyService.instance.debugClient = null;
+      SpotifyService.instance.debugResetSpDcCache();
+      SpotifyService.instance.setSpDcCookie(SpotifyService.defaultSpDcCookie);
+    });
 
     SharedPreferences.setMockInitialValues({});
     final spotify = DwaniSpotifyProvider();
     addTearDown(spotify.dispose);
     await spotify.load();
 
-    expect(spotify.isSpotifyInstalled, isTrue);
-    expect(spotify.hasClientId, isFalse);
+    expect(spotify.hasSpDcCookie, isTrue);
 
-    await spotify.saveConfig(clientId: 'client_id_abc123');
-    expect(spotify.hasClientId, isTrue);
-    expect(spotify.redirectUri, SpotifyService.defaultRedirectUri);
+    await spotify.saveSpDcCookie('sp_dc=custom_spdc_cookie_xyz; path=/');
+    expect(spotify.spDcCookie, 'custom_spdc_cookie_xyz');
 
     final reloaded = DwaniSpotifyProvider();
     addTearDown(reloaded.dispose);
     await reloaded.load();
-    expect(reloaded.clientId, 'client_id_abc123');
+    expect(reloaded.spDcCookie, 'custom_spdc_cookie_xyz');
 
-    final connected = await spotify.connectAppRemote();
-    expect(connected, isTrue);
-    expect(spotify.isConnected, isTrue);
-    expect(spotify.canPlayOnDemand, isTrue);
-    expect(spotify.playerState?.trackName, 'Midnight City');
-    expect(spotify.recommendedItems.length, 1);
-    expect(spotify.recommendedItems.first.title, 'Daily Mix 1');
+    final authorized = await spotify.authenticateWithSpDc();
+    expect(authorized, isTrue);
+    expect(spotify.hasValidSpDcToken, isTrue);
+    expect(spotify.isSignedIn, isTrue);
+    expect(spotify.profile?.displayName, 'Test Listener');
 
-    // Toggle play/pause should call pause when playing
-    await spotify.togglePlayPause();
-    await spotify.skipNext();
-    await spotify.seekTo(const Duration(seconds: 45));
-    expect(
-      recordedCalls.map((c) => c.method),
-      containsAll(['connect', 'getPlayerState', 'pause', 'skipNext', 'seekTo']),
-    );
-
-    // Simulate native player state push callback
-    await SpotifyService.instance.debugHandleMethodCall(
-      const MethodCall('onPlayerStateChanged', <String, dynamic>{
-        'trackName': 'Starlight',
-        'trackUri': 'spotify:track:999',
-        'artistName': 'Muse',
-        'durationMs': 240000,
-        'positionMs': 5000,
-        'isPaused': true,
-      }),
-    );
-    expect(spotify.playerState?.trackName, 'Starlight');
-    expect(spotify.playerState?.isPaused, isTrue);
-
-    await spotify.disconnectAppRemote();
-    expect(spotify.isConnected, isFalse);
+    await spotify.signOut();
+    expect(spotify.hasValidSpDcToken, isFalse);
+    expect(spotify.isSignedIn, isFalse);
   });
 
   test('DwaniSpotifyProvider.playTrackInDwani resolves Spotify track into DwaniPlayerProvider',
@@ -1768,24 +1855,8 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
   });
 
-  testWidgets('LibraryScreen opens SpotifyScreen and saves Spotify Client ID',
+  testWidgets('LibraryScreen opens SpotifyScreen and saves Spotify sp_dc cookie',
       (WidgetTester tester) async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-
-    const channel = MethodChannel('com.music.dwani.dwani_music/spotify_sdk');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'isSpotifyInstalled') {
-        return <String, dynamic>{'installed': false};
-      }
-      if (call.method == 'isConnected') return false;
-      return null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
     SharedPreferences.setMockInitialValues({});
     final settings = DwaniSettingsProvider();
     final library = DwaniLibraryProvider();
@@ -1796,6 +1867,7 @@ void main() {
     await auth.load();
     await spotify.load();
     addTearDown(spotify.dispose);
+    addTearDown(() => SpotifyService.instance.setSpDcCookie(SpotifyService.defaultSpDcCookie));
 
     final player = DwaniPlayerProvider(library: library, settings: settings);
     addTearDown(player.dispose);
@@ -1819,15 +1891,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(SpotifyScreen), findsOneWidget);
-    expect(find.text('Spotify SDK'), findsOneWidget);
-    expect(find.text('Spotify Developer Credentials'), findsOneWidget);
+    expect(find.text('Spotify'), findsOneWidget);
+    expect(find.text('Spotify sp_dc Session'), findsOneWidget);
 
-    await tester.enterText(find.byType(TextField).first, 'my_client_id_42');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Spotify sp_dc Cookie'),
+      'my_spdc_cookie_42',
+    );
     await tester.tap(find.text('Save Credentials'));
     await tester.pump();
 
-    expect(spotify.clientId, 'my_client_id_42');
-    expect(find.text('Spotify Developer Credentials'), findsNothing);
+    expect(spotify.spDcCookie, 'my_spdc_cookie_42');
   });
 
   testWidgets('HomePlaylistsSection renders playlists, mixes, and creates new playlist',
@@ -1935,257 +2009,463 @@ void main() {
     expect(find.text('Chill Beats'), findsOneWidget);
   });
 
-  test('JioSaavnService parses responses, selects quality, and persists baseUrl',
+  test('JioSaavnService parses cookies, user details, playlists, liked songs, and auth errors',
       () async {
-    SharedPreferences.setMockInitialValues({});
-    final saavn = JioSaavnService.instance;
-    await saavn.setBaseUrl(null);
-    expect(saavn.baseUrl, JioSaavnService.defaultBaseUrl);
-
-    expect(JioSaavnService.isSaavnSongId('saavn:abc123'), isTrue);
-    expect(JioSaavnService.isSaavnSongId('saavn:album:alb1'), isFalse);
-    expect(JioSaavnService.isSaavnBrowseId('saavn:album:alb1'), isTrue);
-    expect(JioSaavnService.isSaavnBrowseId('saavn:playlist:pl1'), isTrue);
-    expect(JioSaavnService.isSaavnBrowseId('saavn:artist:ar1'), isTrue);
-    expect(JioSaavnService.rawSongId('saavn:abc123'), 'abc123');
+    expect(
+      JioSaavnService.normalizeCookieInput('Cookie: L=abc; I=xyz; user_id=u1'),
+      'L=abc; I=xyz; user_id=u1',
+    );
+    expect(
+      JioSaavnService.normalizeCookieInput(
+        'curl "https://www.jiosaavn.com/api.php" -H "cookie: L=curl1; I=curl2"',
+      ),
+      'L=curl1; I=curl2',
+    );
+    expect(
+      JioSaavnService.normalizeCookieInput(
+        jsonEncode([
+          {'name': 'L', 'value': 'json1'},
+          {'name': 'user_id', 'value': 'u99'},
+        ]),
+      ),
+      'L=json1; user_id=u99',
+    );
+    expect(
+      JioSaavnService.normalizeCookieInput(
+        '# Netscape HTTP Cookie File\n.jiosaavn.com\tTRUE\t/\tTRUE\t0\tL\tnet1\n.jiosaavn.com\tTRUE\t/\tTRUE\t0\tI\tnet2',
+      ),
+      'L=net1; I=net2',
+    );
+    expect(JioSaavnService.hasSessionCookie('L=abc; I=xyz'), isTrue);
+    expect(JioSaavnService.hasSessionCookie('geo=IN'), isFalse);
     expect(
       JioSaavnService.decodeHtmlEntities('Love &amp; &quot;Peace&#039;s&quot;'),
       'Love & "Peace\'s"',
     );
-    expect(
-      JioSaavnService.normalizeBaseUrl('my-saavn.example.com/'),
-      'https://my-saavn.example.com',
-    );
 
+    final saavn = JioSaavnService.instance;
     saavn.debugClient = MockClient((req) async {
-      final path = req.url.path;
-      if (path == '/api/search/songs') {
+      final cookie = req.headers['Cookie'] ?? '';
+      if (!cookie.contains('L=valid_cookie')) {
         return http.Response(
           jsonEncode({
-            'success': true,
-            'data': {
-              'results': [
-                {
-                  'id': 'js_song_1',
-                  'name': 'Tum Hi Ho &amp; More',
-                  'duration': 262,
-                  'playCount': 1500000,
-                  'album': {'id': 'alb_1', 'name': 'Aashiqui 2'},
-                  'artists': {
-                    'primary': [
-                      {'id': 'art_1', 'name': 'Arijit Singh'},
-                    ],
-                  },
-                  'image': [
-                    {
-                      'quality': '150x150',
-                      'url': 'https://img.example/150.jpg',
-                    },
-                    {
-                      'quality': '500x500',
-                      'url': 'https://img.example/500.jpg',
-                    },
-                  ],
-                  'downloadUrl': [
-                    {
-                      'quality': '96kbps',
-                      'url': 'https://aac.example/song_96.mp4',
-                    },
-                    {
-                      'quality': '160kbps',
-                      'url': 'https://aac.example/song_160.mp4',
-                    },
-                    {
-                      'quality': '320kbps',
-                      'url': 'https://aac.example/song_320.mp4',
-                    },
-                  ],
-                },
-              ],
-            },
+            'error': {'code': 'LOGIN_REQUIRED', 'msg': 'Login required'},
           }),
           200,
-          headers: {'content-type': 'application/json'},
         );
-      } else if (path == '/api/songs/js_song_1') {
+      }
+
+      final call = req.url.queryParameters['__call'];
+      if (call == 'user.getDetails') {
         return http.Response(
           jsonEncode({
-            'success': true,
-            'data': [
+            'uid': 'js_u1',
+            'firstname': 'Aarav',
+            'lastname': 'Sharma',
+            'username': 'aarav_s',
+            'email': 'aarav@example.com',
+            'image': 'https://c.saavncdn.com/user-150x150.jpg',
+            'is_pro': 'true',
+          }),
+          200,
+        );
+      }
+      if (call == 'library.getAll') {
+        return http.Response(
+          jsonEncode({
+            'song': ['s1', 's2'],
+            'playlist': [
+              {'id': 'pl1'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (call == 'playlist.list') {
+        return http.Response(jsonEncode([]), 200);
+      }
+      if (call == 'library.getDetails' &&
+          req.url.queryParameters['entity_type'] == 'playlist') {
+        return http.Response(
+          jsonEncode([
+            {
+              'id': 'pl1',
+              'title': 'Bollywood &amp; Chill',
+              'image': 'https://c.saavncdn.com/pl1-150x150.jpg',
+              'more_info': {
+                'song_count': '2',
+                'username': 'Aarav',
+                'contents': 's1,s2',
+              },
+            },
+          ]),
+          200,
+        );
+      }
+      if (call == 'library.getDetails' &&
+          req.url.queryParameters['entity_type'] == 'song') {
+        return http.Response(
+          jsonEncode({
+            'songs': [
               {
-                'id': 'js_song_1',
-                'downloadUrl': [
-                  {
-                    'quality': '160kbps',
-                    'url': 'https://aac.example/fresh_160.mp4',
+                'id': 's1',
+                'title': 'Kesariya',
+                'image': 'https://c.saavncdn.com/s1-150x150.jpg',
+                'more_info': {
+                  'album': 'Brahmastra',
+                  'duration': '268',
+                  'artistMap': {
+                    'primary_artists': [
+                      {'name': 'Arijit Singh'},
+                      {'name': 'Pritam'},
+                    ],
                   },
-                  {
-                    'quality': '320kbps',
-                    'url': 'https://aac.example/fresh_320.mp4',
-                  },
-                ],
+                },
+              },
+              {
+                'id': 's2',
+                'title': 'Tum Hi Ho',
+                'image': 'https://c.saavncdn.com/s2-50x50.jpg',
+                'more_info': {
+                  'album': 'Aashiqui 2',
+                  'duration': '262',
+                  'singers': 'Arijit Singh',
+                },
               },
             ],
           }),
           200,
-          headers: {'content-type': 'application/json'},
         );
-      } else if (path == '/api/albums') {
+      }
+      if (call == 'playlist.getDetails' &&
+          req.url.queryParameters['listid'] == 'pl1') {
         return http.Response(
           jsonEncode({
-            'success': true,
-            'data': {
-              'id': 'alb_1',
-              'name': 'Aashiqui 2',
-              'year': '2013',
-              'image': [
-                {'quality': '500x500', 'url': 'https://img.example/alb.jpg'},
-              ],
-              'songs': [
-                {
-                  'id': 'js_song_1',
-                  'name': 'Tum Hi Ho',
-                  'duration': 262,
-                  'artists': {
-                    'primary': [
-                      {'id': 'art_1', 'name': 'Arijit Singh'},
-                    ],
-                  },
-                  'image': [],
-                  'downloadUrl': [],
+            'id': 'pl1',
+            'title': 'Bollywood &amp; Chill',
+            'list': [
+              {
+                'id': 's1',
+                'title': 'Kesariya',
+                'image': 'https://c.saavncdn.com/s1-150x50.jpg',
+                'more_info': {
+                  'album': 'Brahmastra',
+                  'duration': '268',
+                  'singers': 'Arijit Singh',
                 },
-              ],
-            },
+              },
+            ],
           }),
           200,
-          headers: {'content-type': 'application/json'},
-        );
-      } else if (path == '/api/artists') {
-        return http.Response(
-          jsonEncode({
-            'success': true,
-            'data': {
-              'id': 'art_1',
-              'name': 'Arijit Singh',
-              'followerCount': 2400000,
-              'image': [
-                {'quality': '500x500', 'url': 'https://img.example/art.jpg'},
-              ],
-              'topSongs': [],
-              'topAlbums': [],
-              'singles': [],
-            },
-          }),
-          200,
-          headers: {'content-type': 'application/json'},
         );
       }
       return http.Response('{}', 404);
     });
-    addTearDown(() async {
-      saavn.debugClient = null;
-      await saavn.setBaseUrl(null);
-    });
+    addTearDown(() => saavn.debugClient = null);
 
-    await saavn.setBaseUrl('https://custom.saavn.local/');
-    expect(saavn.baseUrl, 'https://custom.saavn.local');
-    expect(saavn.isUsingCustomServer, isTrue);
-
-    final reloaded = JioSaavnService.instance;
-    await reloaded.loadConfig();
-    expect(reloaded.baseUrl, 'https://custom.saavn.local');
-
-    final songs = await saavn.searchSongs('Tum Hi Ho');
-    expect(songs.length, 1);
-    expect(songs.first.videoId, 'saavn:js_song_1');
-    expect(songs.first.title, 'Tum Hi Ho & More');
-    expect(songs.first.artistText, 'Arijit Singh');
-    expect(songs.first.artists.first.browseId, 'saavn:artist:art_1');
-    expect(songs.first.album?.browseId, 'saavn:album:alb_1');
-    expect(songs.first.thumbnailUrl, 'https://img.example/500.jpg');
-    expect(songs.first.views, '1.5M plays');
-
-    // Uses cached downloadUrls and picks quality tier accurately
-    final hi = await saavn.getAudioStreamInfo(
-      'saavn:js_song_1',
-      quality: AudioQualityTier.lossless,
+    expect(
+      () => saavn.fetchCurrentUser('L=expired'),
+      throwsA(isA<JioSaavnAuthExpiredException>()),
     );
-    expect(hi.url, 'https://aac.example/song_320.mp4');
-    expect(hi.bitrateBps, 320000);
-    expect(hi.clientTag, 'JIOSAAVN');
 
-    final std = await saavn.getAudioStreamInfo(
-      'saavn:js_song_1',
-      quality: AudioQualityTier.standard,
+    final user = await saavn.fetchCurrentUser('L=valid_cookie; I=ok');
+    expect(user.uid, 'js_u1');
+    expect(user.displayName, 'Aarav Sharma');
+    expect(user.isPro, isTrue);
+    expect(user.avatarUrl, 'https://c.saavncdn.com/user-500x500.jpg');
+
+    final idx = await saavn.fetchLibraryIndex('L=valid_cookie; I=ok');
+    expect(idx.songIds, ['s1', 's2']);
+    expect(idx.playlistIds, ['pl1']);
+
+    final playlists = await saavn.fetchUserPlaylists(
+      'L=valid_cookie; I=ok',
+      index: idx,
     );
-    expect(std.url, 'https://aac.example/song_160.mp4');
-    expect(std.bitrateBps, 160000);
+    expect(playlists.length, 1);
+    expect(playlists.first.name, 'Bollywood & Chill');
+    expect(playlists.first.trackCount, 2);
+    expect(playlists.first.imageUrl, 'https://c.saavncdn.com/pl1-500x500.jpg');
 
-    // Force refresh hits /api/songs/{id}
-    final refreshed = await saavn.getAudioStreamInfo(
-      'saavn:js_song_1',
-      forceRefresh: true,
+    final liked = await saavn.fetchLikedSongs(
+      'L=valid_cookie; I=ok',
+      index: idx,
     );
-    expect(refreshed.url, 'https://aac.example/fresh_320.mp4');
+    expect(liked.length, 2);
+    expect(liked.first.title, 'Kesariya');
+    expect(liked.first.artists, 'Arijit Singh, Pritam');
+    expect(liked.first.formattedDuration, '4:28');
+    expect(liked[1].imageUrl, 'https://c.saavncdn.com/s2-500x500.jpg');
 
-    // Browse album and artist
-    final album = await saavn.getBrowseDetail('saavn:album:alb_1');
-    expect(album.title, 'Aashiqui 2');
-    expect(album.isAlbum, isTrue);
-    expect(album.tracks.length, 1);
-
-    final artist = await saavn.getArtistDetail('saavn:artist:art_1');
-    expect(artist.name, 'Arijit Singh');
-    expect(artist.thumbnailUrl, 'https://img.example/art.jpg');
+    final plTracks = await saavn.fetchPlaylistTracks(
+      'pl1',
+      cookie: 'L=valid_cookie; I=ok',
+    );
+    expect(plTracks.length, 1);
+    expect(plTracks.first.title, 'Kesariya');
   });
 
-  testWidgets('LibraryScreen and SearchScreen integrate JioSaavn source and screen',
-      (WidgetTester tester) async {
+  test('DwaniJioSaavnProvider signs in, persists session, and plays playlists/likes in Dwani',
+      () async {
     SharedPreferences.setMockInitialValues({});
-    await JioSaavnService.instance.setBaseUrl(null);
+    final saavn = JioSaavnService.instance;
+    saavn.debugClient = MockClient((req) async {
+      final call = req.url.queryParameters['__call'];
+      if (call == 'user.getDetails') {
+        return http.Response(
+          jsonEncode({
+            'uid': 'u_js',
+            'firstname': 'Riya',
+            'lastname': 'Patel',
+          }),
+          200,
+        );
+      }
+      if (call == 'library.getAll') {
+        return http.Response(
+          jsonEncode({
+            'song': ['t_like_1'],
+            'playlist': [
+              {'id': 'pl_js_1'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (call == 'playlist.list') {
+        return http.Response(jsonEncode([]), 200);
+      }
+      if (call == 'library.getDetails' &&
+          req.url.queryParameters['entity_type'] == 'playlist') {
+        return http.Response(
+          jsonEncode([
+            {
+              'id': 'pl_js_1',
+              'title': 'Monsoon Mix',
+              'more_info': {'song_count': '1', 'contents': 't_pl_1'},
+            },
+          ]),
+          200,
+        );
+      }
+      if (call == 'library.getDetails' &&
+          req.url.queryParameters['entity_type'] == 'song') {
+        return http.Response(
+          jsonEncode({
+            'songs': [
+              {
+                'id': 't_like_1',
+                'title': 'Ilahi',
+                'more_info': {'singers': 'Arijit Singh', 'duration': '220'},
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (call == 'playlist.getDetails') {
+        return http.Response(
+          jsonEncode({
+            'id': 'pl_js_1',
+            'title': 'Monsoon Mix',
+            'list': [
+              {
+                'id': 't_pl_1',
+                'title': 'Barso Re',
+                'more_info': {'singers': 'Shreya Ghoshal', 'duration': '320'},
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    addTearDown(() => saavn.debugClient = null);
+
+    TestWidgetsFlutterBinding.ensureInitialized();
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    final prevPrepTimeout = AudioPlayer.preparationTimeout;
+    AudioPlayer.preparationTimeout = const Duration(milliseconds: 50);
+    addTearDown(() {
+      AudioPlayer.preparationTimeout = prevPrepTimeout;
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    const apGlobal = MethodChannel('xyz.luan/audioplayers.global');
+    const apMain = MethodChannel('xyz.luan/audioplayers');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(apGlobal, (_) async => null);
+    messenger.setMockMethodCallHandler(apMain, (call) async {
+      final args = call.arguments as Map<Object?, Object?>?;
+      final playerId = args?['playerId'] as String?;
+      if (call.method == 'setSourceUrl' && playerId != null) {
+        Future<void>.microtask(() {
+          messenger.handlePlatformMessage(
+            'xyz.luan/audioplayers/events/$playerId',
+            const StandardMethodCodec().encodeSuccessEnvelope(
+              <String, Object?>{'event': 'audio.onPrepared', 'value': true},
+            ),
+            (_) {},
+          );
+        });
+      } else if (call.method == 'getCurrentPosition' ||
+          call.method == 'getDuration') {
+        return 0;
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(apGlobal, null);
+      messenger.setMockMethodCallHandler(apMain, null);
+    });
+
+    final settings = DwaniSettingsProvider();
+    final library = DwaniLibraryProvider();
+    await settings.load();
+    await library.load();
+
+    final player = DwaniPlayerProvider(library: library, settings: settings);
+    player.debugStreamResolver = (
+      vid, {
+      required quality,
+      required forceRefresh,
+      required excludeClients,
+    }) async =>
+        const AudioStreamInfo(
+          url: 'https://audio.example/stream.m4a',
+          headers: {},
+          mimeType: 'audio/mp4',
+        );
+
+    final jioSaavn = DwaniJioSaavnProvider();
+    addTearDown(jioSaavn.dispose);
+    jioSaavn.debugDwaniSearcher = (query) async => [
+          SongItem(
+            videoId: query.contains('Barso Re') ? 'yt_barso' : 'yt_ilahi',
+            title: query,
+            artists: const [ArtistRef(name: 'Artist')],
+            thumbnailUrl: '',
+          ),
+        ];
+
+    final ok = await jioSaavn.signInWithCookie('L=cookie123; I=ok');
+    expect(ok, isTrue);
+    expect(jioSaavn.isSignedIn, isTrue);
+    expect(jioSaavn.profile?.displayName, 'Riya Patel');
+    expect(jioSaavn.playlists.length, 1);
+    expect(jioSaavn.likedTracks.length, 1);
+
+    // Reload restores persisted sign-in state
+    final reloaded = DwaniJioSaavnProvider();
+    await reloaded.load();
+    expect(reloaded.isSignedIn, isTrue);
+    expect(reloaded.profile?.displayName, 'Riya Patel');
+    reloaded.dispose();
+
+    final likedQueued = await jioSaavn.playLikedSongsInDwani(player);
+    expect(likedQueued, 1);
+    expect(player.currentSong?.videoId, 'yt_ilahi');
+
+    final plQueued =
+        await jioSaavn.playPlaylistInDwani(jioSaavn.playlists.first, player);
+    expect(plQueued, 1);
+    expect(player.currentSong?.videoId, 'yt_barso');
+
+    await jioSaavn.signOut();
+    expect(jioSaavn.isSignedIn, isFalse);
+    expect(jioSaavn.playlists, isEmpty);
+    expect(jioSaavn.likedTracks, isEmpty);
+
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    player.dispose();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  });
+
+  testWidgets('LibraryScreen, JioSaavnScreen, and JioSaavnSignInScreen support sign-in, playlists, and likes',
+      (WidgetTester tester) async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    SharedPreferences.setMockInitialValues({});
+    final saavn = JioSaavnService.instance;
+    saavn.debugClient = MockClient((req) async {
+      final call = req.url.queryParameters['__call'];
+      if (call == 'user.getDetails') {
+        return http.Response(
+          jsonEncode({'uid': 'u1', 'firstname': 'Kabir'}),
+          200,
+        );
+      }
+      if (call == 'library.getAll') {
+        return http.Response(
+          jsonEncode({
+            'song': ['l1'],
+            'playlist': [
+              {'id': 'p1'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (call == 'playlist.list') {
+        return http.Response(jsonEncode([]), 200);
+      }
+      if (call == 'library.getDetails' &&
+          req.url.queryParameters['entity_type'] == 'playlist') {
+        return http.Response(
+          jsonEncode([
+            {
+              'id': 'p1',
+              'title': 'Evening Acoustics',
+              'more_info': {'song_count': '3', 'username': 'Kabir'},
+            },
+          ]),
+          200,
+        );
+      }
+      if (call == 'library.getDetails' &&
+          req.url.queryParameters['entity_type'] == 'song') {
+        return http.Response(
+          jsonEncode({
+            'songs': [
+              {
+                'id': 'l1',
+                'title': 'Kun Faya Kun',
+                'more_info': {'singers': 'A.R. Rahman', 'duration': '470'},
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    addTearDown(() => saavn.debugClient = null);
 
     final settings = DwaniSettingsProvider();
     final library = DwaniLibraryProvider();
     final auth = DwaniAuthProvider();
+    final jioSaavn = DwaniJioSaavnProvider();
     await settings.load();
     await library.load();
     await auth.load();
+    await jioSaavn.load();
+    addTearDown(jioSaavn.dispose);
 
     final player = DwaniPlayerProvider(library: library, settings: settings);
     addTearDown(player.dispose);
 
-    // 1. SearchScreen has YouTube Music / JioSaavn / Both source chips
+    // 1. LibraryScreen signed-out state -> opens JioSaavnScreen
     await tester.pumpWidget(
       MultiProvider(
         providers: [
           ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
           ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
           ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
-          ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
-        ],
-        child: const MaterialApp(home: SearchScreen()),
-      ),
-    );
-    await tester.pump();
-
-    expect(find.text('YouTube Music'), findsOneWidget);
-    expect(find.text('JioSaavn'), findsOneWidget);
-    expect(find.text('Both'), findsOneWidget);
-
-    await tester.tap(find.text('JioSaavn'));
-    await tester.pump();
-    expect(
-      find.text('Search JioSaavn songs, albums, artists...'),
-      findsOneWidget,
-    );
-
-    // 2. LibraryScreen displays JioSaavn card and opens JioSaavnScreen
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
-          ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
-          ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+          ChangeNotifierProvider<DwaniJioSaavnProvider>.value(value: jioSaavn),
           ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
         ],
         child: const MaterialApp(home: LibraryScreen()),
@@ -2194,11 +2474,50 @@ void main() {
     await tester.pump();
 
     expect(find.text('JioSaavn'), findsOneWidget);
+    expect(
+      find.text('Connect your account to access playlists and Liked Songs'),
+      findsOneWidget,
+    );
+
     await tester.tap(find.text('JioSaavn'));
     await tester.pumpAndSettle();
 
     expect(find.byType(JioSaavnScreen), findsOneWidget);
-    expect(find.text('JioSaavn API Endpoint'), findsOneWidget);
+    expect(find.text('Sign In with JioSaavn'), findsOneWidget);
+
+    // 2. Open JioSaavnSignInScreen and sign in via Paste Cookie dialog
+    await tester.tap(find.text('Sign In with JioSaavn'));
+    await tester.pumpAndSettle();
+    expect(find.byType(JioSaavnSignInScreen), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.key_rounded).first);
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in with JioSaavn Cookie'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'L=test; I=ok');
+    await tester.tap(find.text('Sign In'));
+    await tester.pumpAndSettle();
+
+    expect(jioSaavn.isSignedIn, isTrue);
+    expect(find.byType(JioSaavnScreen), findsOneWidget);
+    expect(find.text('Kabir'), findsOneWidget);
+    expect(find.text('Evening Acoustics'), findsOneWidget);
+
+    await tester.tap(find.text('Liked'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kun Faya Kun'), findsOneWidget);
+
+    // 3. Pop back to LibraryScreen and verify synced JioSaavn section
+    Navigator.of(tester.element(find.byType(JioSaavnScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Signed in as Kabir'), findsOneWidget);
+    expect(find.text('JioSaavn Liked Songs'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Evening Acoustics'),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('JIOSAAVN PLAYLISTS'), findsOneWidget);
+    expect(find.text('Evening Acoustics'), findsOneWidget);
   });
 
   test('LyricsService supports LRCLIB, KuGou, YouTube Music, JioSaavn, Lyrics.ovh, and Auto synced preference',
@@ -2293,6 +2612,19 @@ void main() {
       }
 
       if (host == 'www.jiosaavn.com') {
+        if (req.url.queryParameters['__call'] == 'search.getResults') {
+          return http.Response(
+            jsonEncode({
+              'results': [
+                {
+                  'id': 'aRZbUYD7',
+                  'more_info': {'has_lyrics': 'true'},
+                },
+              ],
+            }),
+            200,
+          );
+        }
         return http.Response(
           jsonEncode({
             'lyrics': 'Tum Hi Ho&amp;More<br>Ab Tum Hi Ho',
@@ -3155,13 +3487,19 @@ void main() {
     expect(find.text('Preferences & Appearance'), findsOneWidget);
     expect(find.text('Playback & Background'), findsNothing);
 
-    // Tap Theme row (via its cyan value label) -> opens Appearance Theme picker sheet
-    expect(settings.themeMode, DwaniThemeMode.cyberPulse);
-    await tester.tap(find.text('Cyber Pulse'));
+    // Tap Theme row (via its accent value label) -> opens Appearance Theme picker sheet
+    expect(settings.themeMode, DwaniThemeMode.arcticBlue);
+    await tester.tap(find.text('Arctic Sapphire'));
     await tester.pumpAndSettle();
     expect(find.text('Appearance Theme'), findsOneWidget);
+    expect(find.text('Cyber Pulse'), findsOneWidget);
     expect(find.text('Dark Glassmorphism'), findsOneWidget);
     expect(find.text('Midnight Violet'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Emerald Aurora'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(find.text('Emerald Aurora'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('AMOLED Black'),
@@ -3194,8 +3532,8 @@ void main() {
     // Clear search and scroll to footer
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('Dwani v1.0.1'), 220);
-    expect(find.text('Dwani v1.0.1'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Dwani v1.0.2'), 220);
+    expect(find.text('Dwani v1.0.2'), findsOneWidget);
   });
 
   testWidgets('All UI screens render dark aurora glassmorphism containers under DwaniTheme.dark',
@@ -3229,7 +3567,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AuroraBackground), findsOneWidget);
     expect(find.byType(AuroraGlassCard), findsWidgets);
-    expect(find.byType(AuroraGlassPill), findsNWidgets(3));
+    expect(find.byType(AuroraGlassPill), findsNothing);
 
     // LibraryScreen
     await tester.pumpWidget(
@@ -3580,12 +3918,18 @@ void main() {
     expect(find.byKey(const ValueKey('neon_pulse_waveform')), findsOneWidget);
     expect(find.byKey(const ValueKey('cyber_hud_spectrum')), findsNothing);
 
-    // Switch back to Cyber HUD via options menu
+    // More Options menu excludes Player Theme, Full Cover Art, and Auto Play Full Cover
     await tester.tap(find.byIcon(Icons.more_horiz_rounded));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Player Theme'));
+    expect(find.text('Player Theme'), findsNothing);
+    expect(find.text('Full Cover Art'), findsNothing);
+    expect(find.text('Auto Play Full Cover'), findsNothing);
+    expect(find.text('Start Radio'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Cyber HUD'));
+
+    // Switch back to Cyber HUD via settings provider
+    await settings.setPlayerTheme(DwaniPlayerThemeMode.cyberHud);
     await tester.pumpAndSettle();
 
     expect(settings.playerTheme, DwaniPlayerThemeMode.cyberHud);
@@ -3648,6 +3992,8 @@ void main() {
     await library.load();
     await auth.load();
 
+    expect(settings.themeMode, DwaniThemeMode.arcticBlue);
+    await settings.setThemeMode(DwaniThemeMode.cyberPulse);
     expect(settings.themeMode, DwaniThemeMode.cyberPulse);
 
     final player = DwaniPlayerProvider(library: library, settings: settings);
@@ -5629,7 +5975,7 @@ void main() {
         ),
       );
 
-      // 1. NowPlayingScreen (Aurora Glass): renders looping video overlay + MOTION badge
+      // 1. Auto Play Full Cover plays AnimatedCoverArtwork edge-to-edge in Aurora & Cyber HUD
       await tester.pumpWidget(
         MultiProvider(
           providers: [
@@ -5648,20 +5994,20 @@ void main() {
         find.byKey(const ValueKey('mock_motion_video_appleMusic_false')),
         findsOneWidget,
       );
-      expect(find.text('MOTION'), findsOneWidget);
 
-      // 2. Cyber HUD theme also renders AnimatedCoverArtwork
+      // 2. Cyber HUD theme also auto-plays AnimatedCoverArtwork in the background
       await settings.setPlayerTheme(DwaniPlayerThemeMode.cyberHud);
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.byType(AnimatedCoverArtwork), findsOneWidget);
       expect(
         find.byKey(const ValueKey('mock_motion_video_appleMusic_false')),
         findsOneWidget,
       );
 
-      // 3. Disabling animatedCoverArtEnabled hides looping video and keeps still sleeve
+      // 3. Disabling animatedCoverArtEnabled returns to still center album art sleeve
       await settings.setAnimatedCoverArtEnabled(false);
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('cyber_artwork')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('mock_motion_video_appleMusic_false')),
         findsNothing,
@@ -5687,6 +6033,350 @@ void main() {
       await tester.tap(find.text('Animated Cover Art'));
       await tester.pumpAndSettle();
       expect(settings.animatedCoverArtEnabled, isTrue);
+
+      // 5. SettingsScreen picks Animated Cover Provider & persists preference
+      AnimatedCoverService.instance.debugClient =
+          MockClient((_) async => http.Response('{}', 404));
+      addTearDown(() {
+        AnimatedCoverService.instance.debugClient = null;
+        AnimatedCoverService.instance.clearCache();
+      });
+
+      await tester.scrollUntilVisible(
+        find.text('Animated Cover Provider'),
+        160,
+      );
+      await tester.ensureVisible(find.text('Animated Cover Provider'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Animated Cover Provider'));
+      await tester.pumpAndSettle();
+      expect(find.text('BetterLyrics Artwork'), findsOneWidget);
+      await tester.tap(find.text('BetterLyrics Artwork'));
+      await tester.pumpAndSettle();
+      expect(
+        settings.animatedCoverProvider,
+        AnimatedCoverProviderPreference.betterLyrics,
+      );
+
+      final reloadedSettings = DwaniSettingsProvider();
+      await reloadedSettings.load();
+      expect(
+        reloadedSettings.animatedCoverProvider,
+        AnimatedCoverProviderPreference.betterLyrics,
+      );
+    },
+  );
+
+  test(
+    'AnimatedCoverService supports BetterLyrics, Apple am-mint JWT, iTunes Music Video, vertical mode & Spotify 401 refresh',
+    () async {
+      final coverSvc = AnimatedCoverService.instance;
+      final spotify = SpotifyService.instance;
+      coverSvc.clearCache();
+      spotify.debugResetSpDcCache();
+
+      var spotifyTokenGen = 0;
+      coverSvc.debugIsWindowsOverride = false;
+      coverSvc.debugClient = MockClient((req) async {
+        final host = req.url.host;
+        final path = req.url.path;
+
+        if (host == 'artwork.boidu.dev' && path == '/artwork') {
+          return http.Response(
+            jsonEncode({
+              'name': 'Anti-Hero',
+              'artist': 'Taylor Swift',
+              'animated': 'https://mvod.itunes.apple.com/bl_square.m3u8',
+              'animatedVertical': 'https://mvod.itunes.apple.com/bl_tall.m3u8',
+              'videoUrl': 'https://mvod.itunes.apple.com/bl_square.mp4',
+              'videoUrlVertical': 'https://mvod.itunes.apple.com/bl_tall.mp4',
+            }),
+            200,
+          );
+        }
+
+        if (host == 'mvod.itunes.apple.com' && path == '/bl_square.m3u8') {
+          return http.Response(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1080x1080,CODECS="avc1.640028"\nbl_sq_avc.m3u8\n',
+            200,
+          );
+        }
+        if (host == 'mvod.itunes.apple.com' && path == '/bl_tall.m3u8') {
+          // Force HLS lookup failure so direct videoUrlVertical MP4 fallback is exercised
+          return http.Response('err', 500);
+        }
+
+        if (host == 'itunes.apple.com' && path == '/search') {
+          final entity = req.url.queryParameters['entity'];
+          if (entity == 'musicVideo') {
+            return http.Response(
+              jsonEncode({
+                'results': [
+                  {
+                    'trackName': 'Anti-Hero',
+                    'artistName': 'Taylor Swift',
+                    'previewUrl': '',
+                  },
+                  {
+                    'trackName': 'Anti-Hero',
+                    'artistName': 'Taylor Swift',
+                    'previewUrl':
+                        'https://video-ssl.itunes.apple.com/anti_hero_mv.m4v',
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'results': [
+                {
+                  'trackName': 'Anti-Hero',
+                  'artistName': 'Taylor Swift',
+                  'collectionName': 'Midnights',
+                  'collectionId': 1689131527,
+                  'collectionViewUrl':
+                      'https://music.apple.com/us/album/midnights/1689131527',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+
+        if (host == 'music.apple.com') {
+          // Force AMP API + am-mint.binimum.org fallback
+          return http.Response('<html><body>No inline video</body></html>', 200);
+        }
+        if (host == 'am-mint.binimum.org' && path == '/token') {
+          return http.Response(
+            jsonEncode({
+              'storefront_id': '143441-1,29',
+              'token': 'eyJhbGciOiJFUzI1NiJ9.payload.sig',
+            }),
+            200,
+          );
+        }
+        if (host == 'amp-api.music.apple.com') {
+          expect(
+            req.headers['Authorization'],
+            'Bearer eyJhbGciOiJFUzI1NiJ9.payload.sig',
+          );
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'attributes': {
+                    'editorialVideo': {
+                      'motionDetailSquare': {
+                        'video': 'https://mvod.itunes.apple.com/am_sq.mp4',
+                      },
+                      'motionDetailTall': {
+                        'video': 'https://mvod.itunes.apple.com/am_tall.mp4',
+                      },
+                    },
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+
+        return http.Response('{}', 404);
+      });
+
+      spotify.debugClient = MockClient((req) async {
+        final host = req.url.host;
+        final path = req.url.path;
+        if (host == 'open.spotify.com' && path == '/get_access_token') {
+          spotifyTokenGen++;
+          return http.Response(
+            jsonEncode({
+              'accessToken': 'spdc_tok_$spotifyTokenGen',
+              'accessTokenExpirationTimestampMs':
+                  DateTime.now().millisecondsSinceEpoch + 3600 * 1000,
+              'isAnonymous': false,
+            }),
+            200,
+          );
+        }
+        if (host == 'clienttoken.spotify.com') {
+          return http.Response(
+            jsonEncode({
+              'granted_token': {'token': 'ctok', 'expires_after_seconds': 3600},
+            }),
+            200,
+          );
+        }
+        if (host == 'api.spotify.com' && path == '/v1/search') {
+          return http.Response(
+            jsonEncode({
+              'tracks': {
+                'items': [
+                  {
+                    'id': 'antiHeroTrack12345678',
+                    'uri': 'spotify:track:antiHeroTrack12345678',
+                    'name': 'Anti-Hero',
+                    'artists': [
+                      {'name': 'Taylor Swift'},
+                    ],
+                    'album': {'name': 'Midnights', 'images': []},
+                    'duration_ms': 200000,
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        if (host == 'api-partner.spotify.com') {
+          if (req.headers['Authorization'] == 'Bearer spdc_tok_1') {
+            return http.Response('{}', 401);
+          }
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'trackUnion': {
+                  'canvas': {
+                    'url': 'https://canvaz.scdn.co/upload/anti_hero_canvas.mp4',
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      addTearDown(() {
+        coverSvc.debugClient = null;
+        coverSvc.debugIsWindowsOverride = null;
+        coverSvc.clearCache();
+        spotify.debugClient = null;
+        spotify.debugResetSpDcCache();
+      });
+
+      const song = SongItem(
+        videoId: 'anti_hero_vid',
+        title: 'Anti-Hero (Official Music Video)',
+        artists: [ArtistRef(name: 'Taylor Swift')],
+        thumbnailUrl: '',
+      );
+
+      // 1. BetterLyrics Artwork square & vertical MP4 fallback
+      final blSquare = await coverSvc.resolveAnimatedCover(
+        song,
+        provider: AnimatedCoverProviderPreference.betterLyrics,
+        preferVertical: false,
+      );
+      expect(blSquare?.source, AnimatedCoverSource.betterLyrics);
+      expect(blSquare?.isVertical, isFalse);
+      expect(blSquare?.videoUrl, 'https://mvod.itunes.apple.com/bl_sq_avc.m3u8');
+
+      final blTall = await coverSvc.resolveAnimatedCover(
+        song,
+        provider: AnimatedCoverProviderPreference.betterLyrics,
+        preferVertical: true,
+      );
+      expect(blTall?.source, AnimatedCoverSource.betterLyrics);
+      expect(blTall?.isVertical, isTrue);
+      expect(blTall?.videoUrl, 'https://mvod.itunes.apple.com/bl_tall.mp4');
+
+      // 2. Apple Music am-mint.binimum.org JWT fallback + tall selection when preferVertical = true
+      final amTall = await coverSvc.resolveAnimatedCover(
+        song,
+        provider: AnimatedCoverProviderPreference.appleMusic,
+        preferVertical: true,
+      );
+      expect(amTall?.source, AnimatedCoverSource.appleMusic);
+      expect(amTall?.isVertical, isTrue);
+      expect(amTall?.videoUrl, 'https://mvod.itunes.apple.com/am_tall.mp4');
+
+      // 3. Spotify Canvas refreshes expired token on 401 and retries
+      final spCanvas = await coverSvc.resolveAnimatedCover(
+        song,
+        provider: AnimatedCoverProviderPreference.spotifyCanvas,
+        preferVertical: true,
+      );
+      expect(spCanvas?.source, AnimatedCoverSource.spotifyCanvas);
+      expect(
+        spCanvas?.videoUrl,
+        'https://canvaz.scdn.co/upload/anti_hero_canvas.mp4',
+      );
+      expect(spotifyTokenGen, 2);
+
+      // 4. Auto mode with preferVertical = true picks Spotify Canvas (9:16)
+      final autoVert = await coverSvc.resolveAnimatedCover(
+        song,
+        provider: AnimatedCoverProviderPreference.auto,
+        preferVertical: true,
+      );
+      expect(autoVert?.source, AnimatedCoverSource.spotifyCanvas);
+
+      // 5. iTunes Music Video skips empty previewUrl entries and picks official .m4v
+      final mv = await coverSvc.resolveAnimatedCover(
+        song,
+        provider: AnimatedCoverProviderPreference.itunesMusicVideo,
+      );
+      expect(mv?.source, AnimatedCoverSource.itunesMusicVideo);
+      expect(mv?.videoUrl, 'https://video-ssl.itunes.apple.com/anti_hero_mv.m4v');
+    },
+  );
+
+  testWidgets(
+    'AnimatedCoverArtwork shows CANVAS and VIDEO badges for respective sources',
+    (WidgetTester tester) async {
+      AnimatedCoverArtwork.debugVideoBuilder =
+          (context, cover, isPlaying, size) => const SizedBox.expand();
+      addTearDown(() => AnimatedCoverArtwork.debugVideoBuilder = null);
+
+      const song = SongItem(
+        videoId: 'badge_vid',
+        title: 'Test Track',
+        artists: [ArtistRef(name: 'Test Artist')],
+        thumbnailUrl: '',
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                AnimatedCoverArtwork(
+                  song: song,
+                  animatedCover: AnimatedCoverArt(
+                    videoUrl: 'https://canvaz.scdn.co/test.mp4',
+                    sourceLabel: 'Spotify Canvas',
+                    source: AnimatedCoverSource.spotifyCanvas,
+                    isVertical: true,
+                  ),
+                  enabled: true,
+                  isPlaying: true,
+                  size: 160,
+                ),
+                AnimatedCoverArtwork(
+                  song: song,
+                  animatedCover: AnimatedCoverArt(
+                    videoUrl: 'https://video-ssl.itunes.apple.com/test.m4v',
+                    sourceLabel: 'iTunes Music Video',
+                    source: AnimatedCoverSource.itunesMusicVideo,
+                  ),
+                  enabled: true,
+                  isPlaying: true,
+                  size: 160,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('CANVAS'), findsOneWidget);
+      expect(find.text('VIDEO'), findsOneWidget);
     },
   );
 
@@ -5696,18 +6386,6 @@ void main() {
       TestWidgetsFlutterBinding.ensureInitialized();
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
-
-      const channel = MethodChannel('com.music.dwani.dwani_music/spotify_sdk');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'isSpotifyInstalled') {
-          return <String, dynamic>{'installed': false};
-        }
-        if (call.method == 'isConnected') return false;
-        return null;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       SharedPreferences.setMockInitialValues({});
       final settings = DwaniSettingsProvider();
@@ -5827,7 +6505,7 @@ void main() {
   );
 
   testWidgets(
-    'NowPlayingScreen Full Cover Art runs edge-to-edge in Aurora & Cyber HUD and toggles from menu and SettingsScreen',
+    'NowPlayingScreen Full Cover Art runs edge-to-edge in Aurora & Cyber HUD and toggles from SettingsScreen',
     (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});
       final settings = DwaniSettingsProvider();
@@ -5847,6 +6525,9 @@ void main() {
       addTearDown(() {
         AnimatedCoverArtwork.debugVideoBuilder = null;
       });
+
+      // Disable Auto Play Full Cover to isolate manual Full Cover Art toggle
+      await settings.setCanvasFullCoverEnabled(false);
 
       const song = SongItem(
         videoId: 'full_cov_1',
@@ -5885,14 +6566,48 @@ void main() {
         findsNothing,
       );
 
-      // Toggle Full Cover Art ON from Now Playing More Options menu
+      // Now Playing More Options menu no longer shows Player Theme / Full Cover Art / Auto Play Full Cover
       await tester.tap(find.byTooltip('More Options'));
       await tester.pumpAndSettle();
-      expect(find.text('Full Cover Art'), findsOneWidget);
-      await tester.tap(find.text('Full Cover Art'));
-      await tester.pumpAndSettle();
+      expect(find.text('Player Theme'), findsNothing);
+      expect(find.text('Full Cover Art'), findsNothing);
+      expect(find.text('Auto Play Full Cover'), findsNothing);
+      expect(find.text('Start Radio'), findsOneWidget);
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
+
+      // Toggle Full Cover Art ON from SettingsScreen
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(home: SettingsScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.scrollUntilVisible(find.text('Full Cover Art'), 160);
+      await tester.ensureVisible(find.text('Full Cover Art'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Full Cover Art'));
+      await tester.pumpAndSettle();
+      expect(settings.fullCoverArtEnabled, isTrue);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(home: NowPlayingScreen()),
+        ),
+      );
+      await tester.pump();
 
       expect(settings.fullCoverArtEnabled, isTrue);
       expect(find.byKey(const ValueKey('artwork')), findsNothing);
@@ -5972,6 +6687,215 @@ void main() {
       await tester.tap(find.text('Full Cover Art'));
       await tester.pumpAndSettle();
       expect(settings.fullCoverArtEnabled, isFalse);
+    },
+  );
+
+  test(
+    'DwaniSettingsProvider defaults canvasFullCoverEnabled to true and persists across reloads',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = DwaniSettingsProvider();
+      await settings.load();
+      expect(settings.canvasFullCoverEnabled, isTrue);
+
+      await settings.setCanvasFullCoverEnabled(false);
+      expect(settings.canvasFullCoverEnabled, isFalse);
+
+      final reloaded = DwaniSettingsProvider();
+      await reloaded.load();
+      expect(reloaded.canvasFullCoverEnabled, isFalse);
+
+      await reloaded.setCanvasFullCoverEnabled(true);
+      final reloadedOn = DwaniSettingsProvider();
+      await reloadedOn.load();
+      expect(reloadedOn.canvasFullCoverEnabled, isTrue);
+    },
+  );
+
+  testWidgets(
+    'NowPlayingScreen automatically plays Canvas & animated covers in Full Cover Art when canvasFullCoverEnabled is true',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = DwaniSettingsProvider();
+      final library = DwaniLibraryProvider();
+      final auth = DwaniAuthProvider();
+      await settings.load();
+      await library.load();
+      await auth.load();
+
+      final player = DwaniPlayerProvider(library: library, settings: settings);
+      addTearDown(player.dispose);
+
+      AnimatedCoverArtwork.debugVideoBuilder =
+          (context, cover, isPlaying, size) => Container(
+                key: ValueKey('canvas_full_video_${cover.source.name}'),
+              );
+      addTearDown(() {
+        AnimatedCoverArtwork.debugVideoBuilder = null;
+      });
+
+      const song = SongItem(
+        videoId: 'canvas_cov_1',
+        title: 'Starboy',
+        artists: [ArtistRef(name: 'The Weeknd')],
+        thumbnailUrl: '',
+        durationSeconds: 230,
+      );
+      player.debugSetQueue([song], currentIndex: 0);
+
+      // 1. No animated cover yet and Full Cover Art OFF -> shows center still album art sleeve
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(home: NowPlayingScreen()),
+        ),
+      );
+      await tester.pump();
+
+      expect(settings.fullCoverArtEnabled, isFalse);
+      expect(settings.canvasFullCoverEnabled, isTrue);
+      expect(find.byKey(const ValueKey('artwork')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('full_cover_backdrop_canvas_cov_1')),
+        findsNothing,
+      );
+
+      // 2. Non-vertical animated cover (e.g. iTunes Music Video) auto-plays edge-to-edge in Full Cover Art
+      player.debugSetAnimatedCoverArt(
+        const AnimatedCoverArt(
+          videoUrl: 'https://cdn.example/starboy_video.mp4',
+          sourceLabel: 'iTunes Music Video',
+          source: AnimatedCoverSource.itunesMusicVideo,
+          isVertical: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('artwork')), findsNothing);
+      expect(find.byKey(const ValueKey('full_artwork')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('full_cover_backdrop_canvas_cov_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('canvas_full_video_itunesMusicVideo')),
+        findsOneWidget,
+      );
+
+      // 3. Switch to Spotify Canvas -> also auto-plays edge-to-edge in Full Cover Art (Aurora Glass)
+      player.debugSetAnimatedCoverArt(
+        const AnimatedCoverArt(
+          videoUrl: 'https://canvaz.scdn.co/upload/artist/starboy_canvas.mp4',
+          sourceLabel: 'Spotify Canvas',
+          source: AnimatedCoverSource.spotifyCanvas,
+          isVertical: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('artwork')), findsNothing);
+      expect(find.byKey(const ValueKey('full_artwork')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('full_cover_backdrop_canvas_cov_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('canvas_full_video_spotifyCanvas')),
+        findsOneWidget,
+      );
+      expect(
+        tester.getSize(find.byType(AnimatedCoverArtwork)),
+        const Size(800, 600),
+      );
+
+      // 4. Cyber HUD theme also auto-plays Canvas edge-to-edge
+      await settings.setPlayerTheme(DwaniPlayerThemeMode.cyberHud);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('cyber_artwork')), findsNothing);
+      expect(find.byKey(const ValueKey('cyber_full_artwork')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('full_cover_backdrop_canvas_cov_1')),
+        findsOneWidget,
+      );
+
+      // 5. Turning OFF "Auto Play Full Cover" in SettingsScreen returns NowPlayingScreen to still album art sleeve
+      await tester.tap(find.byTooltip('More Options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Auto Play Full Cover'), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(home: SettingsScreen()),
+        ),
+      );
+      await tester.pump();
+
+      await tester.scrollUntilVisible(
+        find.text('Auto Play Full Cover'),
+        160,
+      );
+      await tester.ensureVisible(find.text('Auto Play Full Cover'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto Play Full Cover'));
+      await tester.pumpAndSettle();
+      expect(settings.canvasFullCoverEnabled, isFalse);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(home: NowPlayingScreen()),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('cyber_artwork')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('full_cover_backdrop_canvas_cov_1')),
+        findsNothing,
+      );
+
+      // 6. Turning it back ON in SettingsScreen restores Auto Play Full Cover
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(home: SettingsScreen()),
+        ),
+      );
+      await tester.pump();
+
+      await tester.scrollUntilVisible(
+        find.text('Auto Play Full Cover'),
+        160,
+      );
+      await tester.ensureVisible(find.text('Auto Play Full Cover'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto Play Full Cover'));
+      await tester.pumpAndSettle();
+      expect(settings.canvasFullCoverEnabled, isTrue);
     },
   );
 
@@ -6861,18 +7785,9 @@ void main() {
 
       const apGlobal = MethodChannel('xyz.luan/audioplayers.global');
       const apMain = MethodChannel('xyz.luan/audioplayers');
-      const sdkChannel =
-          MethodChannel('com.music.dwani.dwani_music/spotify_sdk');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(apGlobal, (_) async => null);
-      messenger.setMockMethodCallHandler(sdkChannel, (call) async {
-        if (call.method == 'isSpotifyInstalled') {
-          return <String, dynamic>{'installed': false};
-        }
-        if (call.method == 'isConnected') return false;
-        return null;
-      });
       messenger.setMockMethodCallHandler(apMain, (call) async {
         final args = call.arguments as Map<Object?, Object?>?;
         final playerId = args?['playerId'] as String?;
@@ -6895,7 +7810,6 @@ void main() {
       addTearDown(() {
         messenger.setMockMethodCallHandler(apGlobal, null);
         messenger.setMockMethodCallHandler(apMain, null);
-        messenger.setMockMethodCallHandler(sdkChannel, null);
       });
 
       final service = SpotifyService.instance;
@@ -7062,7 +7976,7 @@ void main() {
           ],
           child: const MaterialApp(
             key: ValueKey('spotify_screen_app'),
-            home: SpotifyScreen(initialTab: 1),
+            home: SpotifyScreen(initialTab: 0),
           ),
         ),
       );
@@ -7092,6 +8006,200 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       player.dispose();
       await tester.pump(const Duration(seconds: 10));
+    },
+  );
+
+  test(
+    'AppUpdateService sends update notification once per version, persists toggle, and dispatches openUpdateSheet',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final updater = AppUpdateService.instance;
+      updater.debugCurrentVersion = const AppVersionInfo(
+        versionName: '1.0.1',
+        buildNumber: 2,
+      );
+      updater.debugPlatformOverride = TargetPlatform.android;
+
+      final notifiedVersions = <String>[];
+      updater.debugOnNotifyUpdateAvailable = (release) async {
+        notifiedVersions.add(release.versionName);
+      };
+
+      updater.debugClient = MockClient((req) async {
+        return http.Response(
+          jsonEncode({
+            'tag_name': 'v1.0.2',
+            'name': 'Dwani v1.0.2',
+            'body': 'Synced lyrics BGM indicators & update notifications',
+            'html_url': 'https://github.com/kittuzzzzzzz/Dwani/releases/tag/v1.0.2',
+            'assets': [
+              {
+                'name': 'dwani-v1.0.2-universal.apk',
+                'browser_download_url':
+                    'https://github.com/kittuzzzzzzz/Dwani/releases/download/v1.0.2/dwani-v1.0.2-universal.apk',
+                'size': 24000000,
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      addTearDown(() async {
+        updater.debugClient = null;
+        updater.debugCurrentVersion = null;
+        updater.debugPlatformOverride = null;
+        updater.debugOnNotifyUpdateAvailable = null;
+        updater.onOpenUpdateSheetRequested = null;
+      });
+
+      await updater.loadConfig();
+      expect(updater.updateNotificationsEnabled, isTrue);
+
+      final firstCheck = await updater.checkForUpdates(manual: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(firstCheck.updateAvailable, isTrue);
+      expect(notifiedVersions, ['1.0.2']);
+
+      // Checking again for the same version does not duplicate the notification
+      await updater.checkForUpdates(manual: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(notifiedVersions, ['1.0.2']);
+
+      // Disabling update notifications persists across loadConfig
+      await updater.setUpdateNotificationsEnabled(false);
+      expect(updater.updateNotificationsEnabled, isFalse);
+      await updater.loadConfig();
+      expect(updater.updateNotificationsEnabled, isFalse);
+
+      // Re-enable and verify channel callback invokes onOpenUpdateSheetRequested
+      await updater.setUpdateNotificationsEnabled(true);
+      var sheetRequested = false;
+      updater.onOpenUpdateSheetRequested = () => sheetRequested = true;
+      await updater.debugHandleChannelCall('openUpdateSheet');
+      expect(sheetRequested, isTrue);
+    },
+  );
+
+  testWidgets(
+    'HomeScreen shows update notification badge & dismissible banner and SettingsScreen toggles Update Notifications',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = DwaniSettingsProvider();
+      final library = DwaniLibraryProvider();
+      final auth = DwaniAuthProvider();
+      await settings.load();
+      await library.load();
+      await auth.load();
+
+      final updater = AppUpdateService.instance;
+      updater.debugCurrentVersion = const AppVersionInfo(
+        versionName: '1.0.1',
+        buildNumber: 2,
+      );
+      updater.debugOnNotifyUpdateAvailable = (_) async {};
+      updater.debugClient = MockClient((req) async {
+        return http.Response(
+          jsonEncode({
+            'tag_name': 'v1.0.2',
+            'name': 'Dwani v1.0.2',
+            'body': 'Release notes',
+            'assets': [
+              {
+                'name': 'dwani-v1.0.2-universal.apk',
+                'browser_download_url':
+                    'https://github.com/kittuzzzzzzz/Dwani/releases/download/v1.0.2/dwani-v1.0.2-universal.apk',
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final tempDir = Directory.systemTemp.createTempSync('dwani_upd_test_');
+      updater.debugCacheDirectoryProvider = () async => tempDir;
+      updater.debugPlatformOverride = TargetPlatform.windows;
+      final player = DwaniPlayerProvider(library: library, settings: settings);
+      addTearDown(() async {
+        player.dispose();
+        updater.debugClient = null;
+        updater.debugCurrentVersion = null;
+        updater.debugOnNotifyUpdateAvailable = null;
+        updater.debugCacheDirectoryProvider = null;
+        updater.debugPlatformOverride = null;
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      await tester.runAsync(() async {
+        await updater.loadConfig();
+        await updater.setUpdateNotificationsEnabled(true);
+        await updater.checkForUpdates(manual: true);
+      });
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(
+            home: HomeScreen(debugInitialFeed: HomeFeedData()),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('home_update_badge_dot')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_update_banner')), findsOneWidget);
+      expect(find.text('Update Available • v1.0.2'), findsOneWidget);
+
+      // Dismissing the banner hides it while keeping the badge dot
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('home_update_banner')),
+          matching: find.byTooltip('Dismiss'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byKey(const ValueKey('home_update_banner')), findsNothing);
+      expect(find.byKey(const ValueKey('home_update_badge_dot')), findsOneWidget);
+
+      // SettingsScreen toggles Update Notifications
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DwaniSettingsProvider>.value(value: settings),
+            ChangeNotifierProvider<DwaniLibraryProvider>.value(value: library),
+            ChangeNotifierProvider<DwaniAuthProvider>.value(value: auth),
+            ChangeNotifierProvider<DwaniPlayerProvider>.value(value: player),
+          ],
+          child: const MaterialApp(home: SettingsScreen()),
+        ),
+      );
+      await tester.pump();
+
+      await tester.scrollUntilVisible(
+        find.text('Update Notifications'),
+        160,
+      );
+      await tester.ensureVisible(find.text('Update Notifications'));
+      await tester.pump();
+      await tester.tap(find.text('Update Notifications'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(updater.updateNotificationsEnabled, isFalse);
+
+      // Reset updater state for subsequent runs
+      await tester.runAsync(() async {
+        await updater.setUpdateNotificationsEnabled(true);
+        updater.debugClient = MockClient((_) async => http.Response('{}', 200));
+        await updater.checkForUpdates(manual: true);
+      });
     },
   );
 }

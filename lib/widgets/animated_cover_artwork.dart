@@ -52,6 +52,8 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
   String? _activeUrl;
   bool _ready = false;
   bool _failed = false;
+  bool _videoFadedIn = false;
+  Size _lastVideoSize = Size.zero;
   int _initGen = 0;
 
   @override
@@ -89,6 +91,29 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
     return true;
   }
 
+  void _onVideoControllerChanged() {
+    final ctrl = _controller;
+    if (!mounted || ctrl == null) return;
+    final value = ctrl.value;
+    if (value.hasError && !_failed) {
+      unawaited(_disposeController());
+      if (mounted) {
+        setState(() {
+          _ready = false;
+          _failed = true;
+          _videoFadedIn = false;
+        });
+      }
+      return;
+    }
+    if (value.size != _lastVideoSize &&
+        value.size.width > 0 &&
+        value.size.height > 0) {
+      _lastVideoSize = value.size;
+      setState(() {});
+    }
+  }
+
   Future<void> _syncController() async {
     final targetUrl = _targetVideoUrl();
     if (targetUrl == _activeUrl && _controller != null) {
@@ -102,6 +127,8 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
     _activeUrl = targetUrl;
     _ready = false;
     _failed = false;
+    _videoFadedIn = false;
+    _lastVideoSize = Size.zero;
 
     if (targetUrl == null || AnimatedCoverArtwork.debugVideoBuilder != null) {
       if (mounted) setState(() {});
@@ -132,6 +159,8 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
         return;
       }
 
+      _lastVideoSize = controller.value.size;
+      controller.addListener(_onVideoControllerChanged);
       await controller.setVolume(0.0);
       await controller.setLooping(true);
       if (widget.isPlaying) {
@@ -141,6 +170,12 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
       setState(() {
         _ready = true;
         _failed = false;
+        _videoFadedIn = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && gen == _initGen && _ready && !_failed) {
+          setState(() => _videoFadedIn = true);
+        }
       });
     } catch (_) {
       if (!mounted || gen != _initGen) return;
@@ -149,6 +184,7 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
         setState(() {
           _ready = false;
           _failed = true;
+          _videoFadedIn = false;
         });
       }
     }
@@ -170,7 +206,10 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
     final ctrl = _controller;
     _controller = null;
     _ready = false;
+    _videoFadedIn = false;
+    _lastVideoSize = Size.zero;
     if (ctrl != null) {
+      ctrl.removeListener(_onVideoControllerChanged);
       try {
         await ctrl.dispose();
       } catch (_) {}
@@ -183,6 +222,7 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
     final ctrl = _controller;
     _controller = null;
     if (ctrl != null) {
+      ctrl.removeListener(_onVideoControllerChanged);
       unawaited(ctrl.dispose());
     }
     super.dispose();
@@ -230,7 +270,7 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
               still,
               debugBuilder(context, cover, widget.isPlaying, widget.size),
               if (widget.showMotionBadge && !widget.circular)
-                _MotionArtBadge(sourceLabel: cover.sourceLabel),
+                _MotionArtBadge(cover: cover),
             ],
           ),
         ),
@@ -262,7 +302,7 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
           children: [
             still,
             AnimatedOpacity(
-              opacity: 1.0,
+              opacity: _videoFadedIn ? 1.0 : 0.0,
               duration: const Duration(milliseconds: 360),
               curve: Curves.easeOutCubic,
               child: FittedBox(
@@ -276,7 +316,7 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
               ),
             ),
             if (widget.showMotionBadge && !widget.circular)
-              _MotionArtBadge(sourceLabel: cover.sourceLabel),
+              _MotionArtBadge(cover: cover),
           ],
         ),
       ),
@@ -285,9 +325,22 @@ class _AnimatedCoverArtworkState extends State<AnimatedCoverArtwork> {
 }
 
 class _MotionArtBadge extends StatelessWidget {
-  final String sourceLabel;
+  final AnimatedCoverArt cover;
 
-  const _MotionArtBadge({required this.sourceLabel});
+  const _MotionArtBadge({required this.cover});
+
+  String get _badgeText {
+    switch (cover.source) {
+      case AnimatedCoverSource.spotifyCanvas:
+        return 'CANVAS';
+      case AnimatedCoverSource.itunesMusicVideo:
+        return 'VIDEO';
+      case AnimatedCoverSource.betterLyrics:
+      case AnimatedCoverSource.appleMusic:
+      case AnimatedCoverSource.custom:
+        return cover.sourceLabel.contains('Canvas') ? 'CANVAS' : 'MOTION';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -315,7 +368,7 @@ class _MotionArtBadge extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               Text(
-                sourceLabel.contains('Canvas') ? 'CANVAS' : 'MOTION',
+                _badgeText,
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 9.5,

@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../providers/dwani_provider.dart';
 import '../services/download_service.dart';
-import '../services/jiosaavn_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
@@ -24,6 +23,7 @@ class LibraryScreen extends StatelessWidget {
     final library = context.watch<DwaniLibraryProvider>();
     final auth = context.watch<DwaniAuthProvider>();
     final spotify = maybeWatchSpotify(context);
+    final jioSaavn = maybeWatchJioSaavn(context);
     final settings = context.read<DwaniSettingsProvider>();
     final player = context.read<DwaniPlayerProvider>();
 
@@ -369,20 +369,15 @@ class LibraryScreen extends StatelessWidget {
                         ),
                       ),
                       subtitle: Text(
-                        spotify?.isConnected == true
-                            ? 'App Remote active • ${spotify?.playerState?.trackName ?? 'Connected'}'
-                            : spotify?.isSignedIn == true
-                                ? 'Signed in as ${spotify?.profile?.displayName ?? 'Spotify User'}'
-                                : 'Connect your account to play your playlists and Liked Songs',
+                        spotify?.isSignedIn == true
+                            ? 'Signed in as ${spotify?.profile?.displayName ?? 'Spotify User'}'
+                            : 'Connect your account to play your playlists and Liked Songs',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12),
                       ),
                       trailing: _GlassPillButton(
-                        label: spotify?.isConnected == true ||
-                                spotify?.isSignedIn == true
-                            ? 'Open'
-                            : 'Connect',
+                        label: spotify?.isSignedIn == true ? 'Open' : 'Connect',
                         isDark: isDark,
                         onTap: () {
                           Navigator.of(context).push(
@@ -513,7 +508,7 @@ class LibraryScreen extends StatelessWidget {
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (_) =>
-                                        const SpotifyScreen(initialTab: 1),
+                                        const SpotifyScreen(initialTab: 0),
                                   ),
                                 );
                               },
@@ -523,7 +518,7 @@ class LibraryScreen extends StatelessWidget {
                     ),
                   ],
 
-                  // JioSaavn Streaming Card
+                  // JioSaavn Account Card
                   AuroraGlassCard(
                     margin: const EdgeInsets.only(bottom: 12),
                     accentBorderColor: kJioSaavnTeal.withValues(alpha: 0.30),
@@ -536,7 +531,7 @@ class LibraryScreen extends StatelessWidget {
                           borderRadius: BorderRadius.circular(11),
                         ),
                         child: const Icon(
-                          Icons.music_video_rounded,
+                          Icons.music_note_rounded,
                           color: kJioSaavnTeal,
                         ),
                       ),
@@ -548,13 +543,15 @@ class LibraryScreen extends StatelessWidget {
                         ),
                       ),
                       subtitle: Text(
-                        '320 kbps AAC • ${JioSaavnService.instance.baseUrl}',
+                        jioSaavn?.isSignedIn == true
+                            ? 'Signed in as ${jioSaavn?.profile?.displayName ?? 'JioSaavn User'}'
+                            : 'Connect your account to access playlists and Liked Songs',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12),
                       ),
                       trailing: _GlassPillButton(
-                        label: 'Explore',
+                        label: jioSaavn?.isSignedIn == true ? 'Open' : 'Connect',
                         isDark: isDark,
                         onTap: () {
                           Navigator.of(context).push(
@@ -573,6 +570,129 @@ class LibraryScreen extends StatelessWidget {
                       },
                     ),
                   ),
+                  if (jioSaavn != null &&
+                      jioSaavn.isSignedIn &&
+                      jioSaavn.likedTracks.isNotEmpty)
+                    AuroraGlassCard(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      accentBorderColor: kJioSaavnTeal.withValues(alpha: 0.25),
+                      child: ListTile(
+                        leading: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(11),
+                            gradient: const LinearGradient(
+                              colors: [Color(0xFF0E7C7B), kJioSaavnTeal],
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.favorite_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                        title: const Text(
+                          'JioSaavn Liked Songs',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${jioSaavn.likedTracks.length} liked tracks • Tap to browse or play',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        trailing: _GlassPillButton(
+                          label: 'Play',
+                          isDark: isDark,
+                          onTap: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final queued =
+                                await jioSaavn.playLikedSongsInDwani(
+                              player,
+                              countryCode: settings.countryCode,
+                            );
+                            if (context.mounted && queued > 0) {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Playing JioSaavn Liked Songs ($queued queued)',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                        onTap: () => showJioSaavnLikedSongsSheet(context),
+                      ),
+                    ),
+                  if (jioSaavn != null &&
+                      jioSaavn.isSignedIn &&
+                      jioSaavn.playlists.isNotEmpty) ...[
+                    _LibrarySectionHeader(
+                      title: 'JioSaavn Playlists',
+                      isDark: isDark,
+                    ),
+                    AuroraGlassCard(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      accentBorderColor: kJioSaavnTeal.withValues(alpha: 0.25),
+                      child: Column(
+                        children: [
+                          for (final pl in jioSaavn.playlists.take(6))
+                            ListTile(
+                              leading: ArtworkImage(
+                                url: pl.imageUrl,
+                                size: 46,
+                                borderRadius: 10,
+                                fallbackIcon: Icons.queue_music_rounded,
+                              ),
+                              title: Text(
+                                pl.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${pl.trackCount} tracks${pl.ownerName.isNotEmpty ? ' • ${pl.ownerName}' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () =>
+                                  showJioSaavnPlaylistSheet(context, pl),
+                            ),
+                          if (jioSaavn.playlists.length > 6)
+                            ListTile(
+                              leading: const Icon(
+                                Icons.library_music_rounded,
+                                color: kJioSaavnTeal,
+                              ),
+                              title: Text(
+                                'View all ${jioSaavn.playlists.length} JioSaavn playlists',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: kJioSaavnTeal,
+                                ),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const JioSaavnScreen(initialTab: 0),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
 
                   // Downloads Card
                   AuroraGlassCard(

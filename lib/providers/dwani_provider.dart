@@ -42,11 +42,13 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyShakeSensitivity = 'dwani_shake_sensitivity';
   static const _keyLyricsProvider = 'dwani_lyrics_provider';
   static const _keyAnimatedCoverArt = 'dwani_animated_cover_art_enabled';
+  static const _keyAnimatedCoverProvider = 'dwani_animated_cover_provider';
   static const _keyFullCoverArt = 'dwani_full_cover_art_enabled';
+  static const _keyCanvasFullCover = 'dwani_canvas_full_cover_enabled';
   static const MethodChannel _liquidGlassChannel =
       MethodChannel('com.music.dwani.dwani_music/liquid_glass');
 
-  DwaniThemeMode _themeMode = DwaniThemeMode.cyberPulse;
+  DwaniThemeMode _themeMode = DwaniThemeMode.arcticBlue;
   DwaniPlayerThemeMode _playerTheme = DwaniPlayerThemeMode.auroraGlass;
   String _countryCode = 'IN';
 
@@ -64,7 +66,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   LyricsProviderType _lyricsProvider = LyricsProviderType.auto;
   bool _animatedCoverArtEnabled = true;
+  AnimatedCoverProviderPreference _animatedCoverProvider =
+      AnimatedCoverProviderPreference.auto;
   bool _fullCoverArtEnabled = false;
+  bool _canvasFullCoverEnabled = true;
 
   DwaniThemeMode get themeMode => _themeMode;
   DwaniPlayerThemeMode get playerTheme => _playerTheme;
@@ -85,7 +90,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool get isShakeToSkipActive => _shakeSupported && _shakeToSkipEnabled;
   LyricsProviderType get lyricsProvider => _lyricsProvider;
   bool get animatedCoverArtEnabled => _animatedCoverArtEnabled;
+  AnimatedCoverProviderPreference get animatedCoverProvider =>
+      _animatedCoverProvider;
   bool get fullCoverArtEnabled => _fullCoverArtEnabled;
+  bool get canvasFullCoverEnabled => _canvasFullCoverEnabled;
 
   bool get losslessModuleEnabled => LosslessModuleService.instance.enabled;
   bool get losslessModuleConfigured => LosslessModuleService.instance.isConfigured;
@@ -106,7 +114,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
     if (themeStr != null) {
       _themeMode = DwaniThemeMode.values.firstWhere(
         (e) => e.name == themeStr,
-        orElse: () => DwaniThemeMode.cyberPulse,
+        orElse: () => DwaniThemeMode.arcticBlue,
       );
     }
     final playerThemeStr = prefs.getString(_keyPlayerTheme);
@@ -156,7 +164,15 @@ class DwaniSettingsProvider extends ChangeNotifier {
       );
     }
     _animatedCoverArtEnabled = prefs.getBool(_keyAnimatedCoverArt) ?? true;
+    final animProvStr = prefs.getString(_keyAnimatedCoverProvider);
+    if (animProvStr != null) {
+      _animatedCoverProvider = AnimatedCoverProviderPreference.values.firstWhere(
+        (e) => e.name == animProvStr,
+        orElse: () => AnimatedCoverProviderPreference.auto,
+      );
+    }
     _fullCoverArtEnabled = prefs.getBool(_keyFullCoverArt) ?? false;
+    _canvasFullCoverEnabled = prefs.getBool(_keyCanvasFullCover) ?? true;
 
     await LosslessModuleService.instance.loadConfig();
 
@@ -292,11 +308,27 @@ class DwaniSettingsProvider extends ChangeNotifier {
     await prefs.setBool(_keyAnimatedCoverArt, enabled);
   }
 
+  Future<void> setAnimatedCoverProvider(
+    AnimatedCoverProviderPreference provider,
+  ) async {
+    _animatedCoverProvider = provider;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAnimatedCoverProvider, provider.name);
+  }
+
   Future<void> setFullCoverArtEnabled(bool enabled) async {
     _fullCoverArtEnabled = enabled;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyFullCoverArt, enabled);
+  }
+
+  Future<void> setCanvasFullCoverEnabled(bool enabled) async {
+    _canvasFullCoverEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyCanvasFullCover, enabled);
   }
 
   Future<void> setAudioQuality(AudioQualityTier tier) async {
@@ -567,8 +599,7 @@ class DwaniLibraryProvider extends ChangeNotifier {
     }
     notifyListeners();
     await _saveList(_keyLiked, _likedSongs, (s) => s.toJson());
-    if (YtMusicService.instance.isSignedIn &&
-        !JioSaavnService.isSaavnSongId(song.videoId)) {
+    if (YtMusicService.instance.isSignedIn) {
       unawaited(YtMusicService.instance.syncLikeToYtm(song.videoId, nowLiked));
     }
   }
@@ -757,7 +788,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
   LyricsProviderType? _trackLyricsProviderOverride;
   AnimatedCoverArt? _animatedCoverArt;
   bool _isLoadingAnimatedCover = false;
+  bool _debugCoverPinned = false;
   bool _prevAnimatedCoverEnabled = true;
+  AnimatedCoverProviderPreference _prevAnimatedCoverProvider =
+      AnimatedCoverProviderPreference.auto;
+  bool _prevFullCoverArtEnabled = false;
+  bool _prevCanvasFullCoverEnabled = true;
 
   Color _dominantColor = DwaniColors.seed;
   Timer? _sleepTimer;
@@ -816,6 +852,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   void debugSetAnimatedCoverArt(AnimatedCoverArt? art) {
     _animatedCoverArt = art;
     _isLoadingAnimatedCover = false;
+    _debugCoverPinned = art != null;
     notifyListeners();
   }
 
@@ -838,6 +875,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
     required this.settings,
   }) {
     _prevAnimatedCoverEnabled = settings.animatedCoverArtEnabled;
+    _prevAnimatedCoverProvider = settings.animatedCoverProvider;
+    _prevFullCoverArtEnabled = settings.fullCoverArtEnabled;
+    _prevCanvasFullCoverEnabled = settings.canvasFullCoverEnabled;
     ShakeToSkipService.instance.onShakeTriggered = _handleShakeTriggered;
     settings.addListener(_onExternalDepsChanged);
     library.addListener(_onExternalDepsChanged);
@@ -852,12 +892,39 @@ class DwaniPlayerProvider extends ChangeNotifier {
   void _onExternalDepsChanged() {
     if (_disposed) return;
     final animEnabled = settings.animatedCoverArtEnabled;
-    if (animEnabled != _prevAnimatedCoverEnabled) {
+    final animProvider = settings.animatedCoverProvider;
+    final fullCover = settings.fullCoverArtEnabled;
+    final canvasFullCover = settings.canvasFullCoverEnabled;
+    final animChanged = animEnabled != _prevAnimatedCoverEnabled;
+    final providerChanged = animProvider != _prevAnimatedCoverProvider;
+    final orientationChanged = fullCover != _prevFullCoverArtEnabled;
+    final canvasFullChanged = canvasFullCover != _prevCanvasFullCoverEnabled;
+
+    if (animChanged ||
+        providerChanged ||
+        orientationChanged ||
+        canvasFullChanged) {
       _prevAnimatedCoverEnabled = animEnabled;
+      _prevAnimatedCoverProvider = animProvider;
+      _prevFullCoverArtEnabled = fullCover;
+      _prevCanvasFullCoverEnabled = canvasFullCover;
       final song = currentSong;
       if (!animEnabled) {
         _isLoadingAnimatedCover = false;
         notifyListeners();
+      } else if (song != null && providerChanged) {
+        _debugCoverPinned = false;
+        unawaited(reloadAnimatedCoverArt(forceRefresh: true));
+      } else if (song != null &&
+          (orientationChanged || canvasFullChanged) &&
+          !_debugCoverPinned) {
+        unawaited(
+          reloadAnimatedCoverArt(
+            forceRefresh: false,
+            clearExisting: false,
+            preserveIfNull: true,
+          ),
+        );
       } else if (song != null &&
           _animatedCoverArt == null &&
           !_isLoadingAnimatedCover) {
@@ -1353,17 +1420,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> _appendRadioTracks(String videoId) async {
     try {
-      final List<SongItem> tracks;
-      if (JioSaavnService.isSaavnSongId(videoId)) {
-        final song = _queue.where((s) => s.videoId == videoId).firstOrNull;
-        if (song == null) return;
-        tracks = await JioSaavnService.instance.getRelatedTracks(song);
-      } else {
-        tracks = await YtMusicService.instance.getRadioQueue(
-          videoId,
-          countryCode: settings.countryCode,
-        );
-      }
+      final tracks = await YtMusicService.instance.getRadioQueue(
+        videoId,
+        countryCode: settings.countryCode,
+      );
       if (_disposed) return;
       final existingIds = _queue.map((s) => s.videoId).toSet();
       final fresh = tracks.where((t) => !existingIds.contains(t.videoId)).toList();
@@ -1395,11 +1455,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _recoveryAttempts++;
     final failedInfo = _activeStreamInfo;
     LosslessModuleService.instance.invalidateStreamCache(song.videoId);
-    if (JioSaavnService.isSaavnSongId(song.videoId)) {
-      JioSaavnService.instance.invalidateStreamCache(song.videoId);
-    } else {
-      YtMusicService.instance.invalidateStreamCache(song.videoId);
-    }
+    YtMusicService.instance.invalidateStreamCache(song.videoId);
     if (failedInfo != null &&
         !failedInfo.fromCache &&
         failedInfo.clientTag != null) {
@@ -1547,59 +1603,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
                 return moduleInfo;
               }
             }
-            if (JioSaavnService.isSaavnSongId(vid)) {
-              try {
-                return await JioSaavnService.instance.getAudioStreamInfo(
-                  vid,
-                  quality: quality,
-                  forceRefresh: forceRefresh,
-                );
-              } catch (_) {
-                // Fallback to YouTube Music if JioSaavn stream is unavailable
-                final query = '${song.title} ${song.artistText}'.trim();
-                final ytResults = await YtMusicService.instance.search(
-                  query,
-                  filter: SearchFilter.songs,
-                  countryCode: settings.countryCode,
-                );
-                if (ytResults.songs.isNotEmpty) {
-                  return YtMusicService.instance.getAudioStreamInfo(
-                    ytResults.songs.first.videoId,
-                    quality: quality,
-                    format: settings.audioFormat,
-                    forceRefresh: forceRefresh,
-                    excludeClients: excludeClients,
-                  );
-                }
-                rethrow;
-              }
-            }
-            if (excludeClients.length >= 2 &&
-                !excludeClients.contains('JIOSAAVN_FALLBACK')) {
-              final saavnFallback = await _resolveJioSaavnFallbackStream(
-                song,
-                quality: quality,
-              );
-              if (saavnFallback != null) return saavnFallback;
-            }
-            try {
-              return await YtMusicService.instance.getAudioStreamInfo(
-                vid,
-                quality: quality,
-                format: settings.audioFormat,
-                forceRefresh: forceRefresh,
-                excludeClients: excludeClients,
-              );
-            } catch (_) {
-              if (!excludeClients.contains('JIOSAAVN_FALLBACK')) {
-                final saavnFallback = await _resolveJioSaavnFallbackStream(
-                  song,
-                  quality: quality,
-                );
-                if (saavnFallback != null) return saavnFallback;
-              }
-              rethrow;
-            }
+            return YtMusicService.instance.getAudioStreamInfo(
+              vid,
+              quality: quality,
+              format: settings.audioFormat,
+              forceRefresh: forceRefresh,
+              excludeClients: excludeClients,
+            );
           };
 
       final info = await resolver(
@@ -1620,8 +1630,6 @@ class DwaniPlayerProvider extends ChangeNotifier {
         final isHls = WindowsAudioProxy.instance.isHlsStream(info);
         final shouldProxyAndroid = isAndroid &&
             (info.headers.isNotEmpty || (isHls && isRecovery)) &&
-            info.clientTag != 'JIOSAAVN' &&
-            info.clientTag != 'JIOSAAVN_FALLBACK' &&
             info.clientTag != LosslessModuleService.clientTag &&
             WindowsAudioProxy.instance.shouldProxy(
               info,
@@ -1713,70 +1721,6 @@ class DwaniPlayerProvider extends ChangeNotifier {
     }
   }
 
-  Future<AudioStreamInfo?> _resolveJioSaavnFallbackStream(
-    SongItem song, {
-    required AudioQualityTier quality,
-  }) async {
-    try {
-      final query = '${song.title} ${song.artistText}'.trim();
-      if (query.isEmpty) return null;
-      final results = await JioSaavnService.instance.searchSongs(
-        query,
-        limit: 5,
-      );
-      if (results.isEmpty) return null;
-
-      String norm(String s) => s
-          .toLowerCase()
-          .replaceAll(RegExp(r'\([^)]*\)'), ' ')
-          .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
-
-      final targetTitle = norm(song.title);
-      final targetWords =
-          targetTitle.split(' ').where((w) => w.length >= 2).toSet();
-
-      SongItem? match;
-      for (final candidate in results) {
-        final candTitle = norm(candidate.title);
-        if (candTitle == targetTitle ||
-            (targetTitle.isNotEmpty &&
-                (candTitle.contains(targetTitle) ||
-                    targetTitle.contains(candTitle)))) {
-          match = candidate;
-          break;
-        }
-        if (targetWords.isNotEmpty) {
-          final candWords = candTitle.split(' ').toSet();
-          final overlap = targetWords.intersection(candWords).length;
-          if (overlap * 2 >= targetWords.length) {
-            match = candidate;
-            break;
-          }
-        }
-      }
-      if (match == null) return null;
-
-      final info = await JioSaavnService.instance.getAudioStreamInfo(
-        match.videoId,
-        quality: quality,
-      );
-      return AudioStreamInfo(
-        url: info.url,
-        headers: info.headers,
-        mimeType: info.mimeType,
-        bitrateBps: info.bitrateBps,
-        sampleRateHz: info.sampleRateHz,
-        channels: info.channels,
-        codec: info.codec,
-        clientTag: 'JIOSAAVN_FALLBACK',
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> retryCurrent() async {
     final song = currentSong;
     if (song != null) {
@@ -1823,20 +1767,31 @@ class DwaniPlayerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _loadAnimatedCoverArt(SongItem song, int metaGen) async {
+  Future<void> _loadAnimatedCoverArt(
+    SongItem song,
+    int metaGen, {
+    bool preserveIfNull = false,
+  }) async {
     if (!settings.animatedCoverArtEnabled) return;
     _isLoadingAnimatedCover = true;
     try {
       final art = await AnimatedCoverService.instance.resolveAnimatedCover(
         song,
         countryCode: settings.countryCode,
+        provider: settings.animatedCoverProvider,
+        preferVertical: settings.fullCoverArtEnabled ||
+            settings.canvasFullCoverEnabled ||
+            settings.animatedCoverProvider ==
+                AnimatedCoverProviderPreference.spotifyCanvas,
       );
       if (_disposed ||
           metaGen != _trackMetadataGen ||
           !settings.animatedCoverArtEnabled) {
         return;
       }
-      _animatedCoverArt = art;
+      if (art != null || !preserveIfNull) {
+        _animatedCoverArt = art;
+      }
     } catch (_) {
     } finally {
       if (!_disposed && metaGen == _trackMetadataGen) {
@@ -1844,6 +1799,27 @@ class DwaniPlayerProvider extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  Future<void> reloadAnimatedCoverArt({
+    bool forceRefresh = false,
+    bool clearExisting = true,
+    bool preserveIfNull = false,
+  }) async {
+    final song = currentSong;
+    if (song == null || !settings.animatedCoverArtEnabled) return;
+    if (forceRefresh) {
+      AnimatedCoverService.instance.invalidate(song.videoId);
+    }
+    if (clearExisting) {
+      _animatedCoverArt = null;
+      notifyListeners();
+    }
+    await _loadAnimatedCoverArt(
+      song,
+      _trackMetadataGen,
+      preserveIfNull: preserveIfNull,
+    );
   }
 
   Future<void> reloadLyrics({
@@ -1895,18 +1871,11 @@ class DwaniPlayerProvider extends ChangeNotifier {
         );
         if (prewarmed != null) return;
       }
-      if (JioSaavnService.isSaavnSongId(nextSong.videoId)) {
-        await JioSaavnService.instance.getAudioStreamInfo(
-          nextSong.videoId,
-          quality: settings.audioQuality,
-        );
-      } else {
-        await YtMusicService.instance.getAudioStreamInfo(
-          nextSong.videoId,
-          quality: settings.audioQuality,
-          format: settings.audioFormat,
-        );
-      }
+      await YtMusicService.instance.getAudioStreamInfo(
+        nextSong.videoId,
+        quality: settings.audioQuality,
+        format: settings.audioFormat,
+      );
     } catch (_) {
     } finally {
       _prewarmingVideoIds.remove(nextSong.videoId);
@@ -2194,11 +2163,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 }
 
-// ==================== SPOTIFY SDK PROVIDER ====================
+// ==================== SPOTIFY WEB PROVIDER ====================
 
 class DwaniSpotifyProvider extends ChangeNotifier {
-  static const _keyClientId = 'dwani_spotify_client_id';
-  static const _keyRedirectUri = 'dwani_spotify_redirect_uri';
   static const _keyAccessToken = 'dwani_spotify_access_token';
   static const _keyTokenExpiryMs = 'dwani_spotify_token_expiry_ms';
   static const _keySpDcCookie = 'dwani_spotify_sp_dc_cookie';
@@ -2206,8 +2173,6 @@ class DwaniSpotifyProvider extends ChangeNotifier {
   static const _keySpDcTokenExpiryMs = 'dwani_spotify_sp_dc_token_expiry_ms';
   static const _keyProfile = 'dwani_spotify_profile';
 
-  String _clientId = '';
-  String _redirectUri = SpotifyService.defaultRedirectUri;
   String? _accessToken;
   int _tokenExpiryMs = 0;
   String _spDcCookie = '';
@@ -2215,46 +2180,23 @@ class DwaniSpotifyProvider extends ChangeNotifier {
   int _spDcTokenExpiryMs = 0;
   SpotifyUserProfile? _profile;
 
-  bool _isSpotifyInstalled = false;
-  bool _isConnected = false;
-  bool _isConnecting = false;
   bool _isAuthorizing = false;
   bool _isLoadingLibrary = false;
   bool _isSearching = false;
   bool _isPreparingQueue = false;
-  bool _canPlayOnDemand = false;
   int _queuePrepGen = 0;
 
-  SpotifyPlayerState? _playerState;
-  Uint8List? _currentArtBytes;
-  String? _loadedArtUri;
-
-  List<SpotifyRemoteItem> _recommendedItems = [];
   List<SpotifyPlaylistItem> _playlists = [];
   List<SpotifyTrackItem> _savedTracks = [];
   List<SpotifyTrackItem> _searchResults = [];
   String? _errorMessage;
 
-  Timer? _positionTicker;
-  StreamSubscription<({bool connected, String? error})>? _connSub;
-  StreamSubscription<SpotifyPlayerState>? _playerStateSub;
   bool _disposed = false;
 
   @visibleForTesting
   Future<List<SongItem>> Function(String query)? debugDwaniSearcher;
 
-  DwaniSpotifyProvider() {
-    _connSub = SpotifyService.instance.connectionStream.listen((evt) {
-      _handleConnectionChanged(evt.connected, evt.error);
-    });
-    _playerStateSub =
-        SpotifyService.instance.playerStateStream.listen(_handlePlayerStateChanged);
-  }
-
-  String get clientId => _clientId;
-  String get redirectUri => _redirectUri;
   String get spDcCookie => _spDcCookie;
-  bool get hasClientId => _clientId.trim().isNotEmpty;
   bool get hasSpDcCookie => _spDcCookie.trim().isNotEmpty;
   bool get hasValidToken =>
       _accessToken != null &&
@@ -2272,19 +2214,11 @@ class DwaniSpotifyProvider extends ChangeNotifier {
   bool get isSignedIn => hasValidToken || hasValidSpDcToken;
   SpotifyUserProfile? get profile => _profile;
 
-  bool get androidSupported => SpotifyService.instance.isAndroidSupported;
-  bool get isSpotifyInstalled => _isSpotifyInstalled;
-  bool get isConnected => _isConnected;
-  bool get isConnecting => _isConnecting;
   bool get isAuthorizing => _isAuthorizing;
   bool get isLoadingLibrary => _isLoadingLibrary;
   bool get isSearching => _isSearching;
   bool get isPreparingQueue => _isPreparingQueue;
-  bool get canPlayOnDemand => _canPlayOnDemand;
 
-  SpotifyPlayerState? get playerState => _playerState;
-  Uint8List? get currentArtBytes => _currentArtBytes;
-  List<SpotifyRemoteItem> get recommendedItems => _recommendedItems;
   List<SpotifyPlaylistItem> get playlists => _playlists;
   List<SpotifyTrackItem> get savedTracks => _savedTracks;
   List<SpotifyTrackItem> get searchResults => _searchResults;
@@ -2299,11 +2233,6 @@ class DwaniSpotifyProvider extends ChangeNotifier {
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    _clientId = (prefs.getString(_keyClientId) ?? '').trim();
-    final savedRedirect = (prefs.getString(_keyRedirectUri) ?? '').trim();
-    _redirectUri = savedRedirect.isNotEmpty
-        ? savedRedirect
-        : SpotifyService.defaultRedirectUri;
     _accessToken = prefs.getString(_keyAccessToken);
     _tokenExpiryMs = prefs.getInt(_keyTokenExpiryMs) ?? 0;
 
@@ -2338,7 +2267,6 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     SpotifyService.instance.setSpDcCookie(_spDcCookie);
     SpotifyService.instance.setOAuthAccessToken(_accessToken);
 
-    await refreshEnvironmentStatus();
     notifyListeners();
 
     if (isSignedIn) {
@@ -2346,53 +2274,21 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshEnvironmentStatus() async {
-    _isSpotifyInstalled = await SpotifyService.instance.isSpotifyInstalled();
-    _isConnected = await SpotifyService.instance.isConnected();
-    notifyListeners();
-    if (_isConnected) {
-      await refreshRemoteData();
-    }
-  }
-
-  Future<void> saveConfig({
-    required String clientId,
-    String? redirectUri,
-    String? spDcCookie,
-  }) async {
-    _clientId = clientId.trim();
-    final nextRedirect = redirectUri?.trim() ?? '';
-    _redirectUri = nextRedirect.isNotEmpty
-        ? nextRedirect
-        : SpotifyService.defaultRedirectUri;
+  Future<void> saveSpDcCookie(String rawCookie) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyClientId, _clientId);
-    await prefs.setString(_keyRedirectUri, _redirectUri);
-
-    if (spDcCookie != null) {
-      final normalized = SpotifyService.normalizeSpDcCookie(spDcCookie);
-      final changed = normalized != _spDcCookie;
-      _spDcCookie = normalized;
-      SpotifyService.instance.setSpDcCookie(_spDcCookie);
-      await prefs.setString(_keySpDcCookie, _spDcCookie);
-      if (changed) {
-        _spDcAccessToken = null;
-        _spDcTokenExpiryMs = 0;
-        await prefs.remove(_keySpDcToken);
-        await prefs.remove(_keySpDcTokenExpiryMs);
-      }
+    final normalized = SpotifyService.normalizeSpDcCookie(rawCookie);
+    final changed = normalized != _spDcCookie;
+    _spDcCookie = normalized;
+    SpotifyService.instance.setSpDcCookie(_spDcCookie);
+    await prefs.setString(_keySpDcCookie, _spDcCookie);
+    if (changed) {
+      _spDcAccessToken = null;
+      _spDcTokenExpiryMs = 0;
+      await prefs.remove(_keySpDcToken);
+      await prefs.remove(_keySpDcTokenExpiryMs);
     }
-
     _errorMessage = null;
     notifyListeners();
-  }
-
-  Future<void> saveSpDcCookie(String rawCookie) async {
-    await saveConfig(
-      clientId: _clientId,
-      redirectUri: _redirectUri,
-      spDcCookie: rawCookie,
-    );
   }
 
   Future<bool> authenticateWithSpDc({bool refreshLibrary = true}) async {
@@ -2413,7 +2309,7 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       );
       if (tok == null || tok.accessToken.isEmpty) {
         _errorMessage =
-            'Could not exchange sp_dc cookie for a Spotify Web Player token. Update sp_dc or use Spotify OAuth sign-in.';
+            'Could not exchange sp_dc cookie for a Spotify Web Player token. Update sp_dc in settings.';
         return false;
       }
 
@@ -2430,91 +2326,6 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       _isAuthorizing = false;
       notifyListeners();
     }
-  }
-
-  Future<bool> authorize() async {
-    if (!hasClientId) {
-      if (hasSpDcCookie) {
-        return authenticateWithSpDc();
-      }
-      _errorMessage = 'Enter your Spotify Client ID or sp_dc cookie first.';
-      notifyListeners();
-      return false;
-    }
-
-    _isAuthorizing = true;
-    _errorMessage = null;
-    notifyListeners();
-
-    final res = await SpotifyService.instance.authorize(
-      clientId: _clientId,
-      redirectUri: _redirectUri,
-    );
-
-    _isAuthorizing = false;
-    if (res.cancelled) {
-      notifyListeners();
-      return false;
-    }
-    if (!res.isSuccess) {
-      _errorMessage = res.error ?? 'Spotify sign-in failed.';
-      notifyListeners();
-      return false;
-    }
-
-    _accessToken = res.accessToken;
-    _tokenExpiryMs =
-        DateTime.now().millisecondsSinceEpoch + (res.expiresInSeconds * 1000);
-    SpotifyService.instance.setOAuthAccessToken(_accessToken);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyAccessToken, _accessToken!);
-    await prefs.setInt(_keyTokenExpiryMs, _tokenExpiryMs);
-    notifyListeners();
-
-    await refreshWebLibrary();
-    return true;
-  }
-
-  Future<bool> connectAppRemote({bool showAuthView = true}) async {
-    if (!hasClientId) {
-      _errorMessage = 'Enter your Spotify Client ID first.';
-      notifyListeners();
-      return false;
-    }
-
-    _isConnecting = true;
-    _errorMessage = null;
-    notifyListeners();
-
-    final res = await SpotifyService.instance.connect(
-      clientId: _clientId,
-      redirectUri: _redirectUri,
-      showAuthView: showAuthView,
-    );
-
-    _isConnecting = false;
-    _isConnected = res.connected;
-    if (!res.connected) {
-      _errorMessage = res.error ?? 'Unable to connect to Spotify App Remote.';
-      _syncPositionTicker();
-      notifyListeners();
-      return false;
-    }
-
-    await refreshRemoteData();
-    notifyListeners();
-    return true;
-  }
-
-  Future<void> disconnectAppRemote() async {
-    await SpotifyService.instance.disconnect();
-    _isConnected = false;
-    _playerState = null;
-    _currentArtBytes = null;
-    _loadedArtUri = null;
-    _recommendedItems = [];
-    _syncPositionTicker();
-    notifyListeners();
   }
 
   Future<void> signOut() async {
@@ -2534,31 +2345,7 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     await prefs.remove(_keySpDcToken);
     await prefs.remove(_keySpDcTokenExpiryMs);
     await prefs.remove(_keyProfile);
-    if (_isConnected) {
-      await disconnectAppRemote();
-    } else {
-      notifyListeners();
-    }
-  }
-
-  Future<void> refreshRemoteData() async {
-    if (!_isConnected) return;
-    final state = await SpotifyService.instance.getPlayerState();
-    final canPlay = await SpotifyService.instance.getCanPlayOnDemand();
-    final recs = await SpotifyService.instance.getRecommendedItems();
-    if (_disposed) return;
-
-    _canPlayOnDemand = canPlay;
-    _recommendedItems = recs;
-    if (state != null) {
-      _applyPlayerState(state);
-    } else {
-      notifyListeners();
-    }
-  }
-
-  Future<List<SpotifyRemoteItem>> loadRemoteChildren(String uri) {
-    return SpotifyService.instance.getChildrenOfItem(uri);
+    notifyListeners();
   }
 
   Future<String?> _ensureWebToken() async {
@@ -2673,42 +2460,6 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       notifyListeners();
     }
   }
-
-  Future<bool> playSpotifyUri(String uri) async {
-    if (!_isConnected) {
-      final ok = await connectAppRemote();
-      if (!ok) return false;
-    }
-    final played = await SpotifyService.instance.playUri(uri);
-    if (!played) {
-      _errorMessage = 'Spotify App Remote could not start playback for this item.';
-      notifyListeners();
-    }
-    return played;
-  }
-
-  Future<void> togglePlayPause() async {
-    if (!_isConnected) return;
-    if (_playerState?.isPaused ?? true) {
-      await SpotifyService.instance.resume();
-    } else {
-      await SpotifyService.instance.pause();
-    }
-  }
-
-  Future<void> skipNext() => SpotifyService.instance.skipNext();
-  Future<void> skipPrevious() => SpotifyService.instance.skipPrevious();
-
-  Future<void> seekTo(Duration position) async {
-    await SpotifyService.instance.seekTo(position);
-    if (_playerState != null) {
-      _playerState = _playerState!.copyWith(positionMs: position.inMilliseconds);
-      notifyListeners();
-    }
-  }
-
-  Future<void> toggleShuffle() => SpotifyService.instance.toggleShuffle();
-  Future<void> toggleRepeat() => SpotifyService.instance.toggleRepeat();
 
   Future<SongItem?> resolveTrackForDwani(
     SpotifyTrackItem track, {
@@ -2898,83 +2649,377 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _handleConnectionChanged(bool connected, String? error) {
-    _isConnected = connected;
-    if (!connected) {
-      _playerState = null;
-      _currentArtBytes = null;
-      _loadedArtUri = null;
-      if (error != null && error.isNotEmpty) {
-        _errorMessage = error;
-      }
-      _syncPositionTicker();
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+// ==================== JIOSAAVN ACCOUNT PROVIDER ====================
+
+class DwaniJioSaavnProvider extends ChangeNotifier {
+  static const _keyCookie = 'dwani_jiosaavn_cookie';
+  static const _keyProfile = 'dwani_jiosaavn_profile';
+
+  String? _cookie;
+  JioSaavnUserProfile? _profile;
+
+  bool _isAuthorizing = false;
+  bool _isLoadingLibrary = false;
+  bool _isPreparingQueue = false;
+  int _queuePrepGen = 0;
+
+  List<JioSaavnPlaylistItem> _playlists = [];
+  List<JioSaavnTrackItem> _likedTracks = [];
+  String? _errorMessage;
+
+  bool _disposed = false;
+
+  @visibleForTesting
+  Future<List<SongItem>> Function(String query)? debugDwaniSearcher;
+
+  bool get isSignedIn => _cookie != null && _cookie!.isNotEmpty;
+  JioSaavnUserProfile? get profile => _profile;
+  bool get isAuthorizing => _isAuthorizing;
+  bool get isLoadingLibrary => _isLoadingLibrary;
+  bool get isPreparingQueue => _isPreparingQueue;
+
+  List<JioSaavnPlaylistItem> get playlists => _playlists;
+  List<JioSaavnTrackItem> get likedTracks => _likedTracks;
+  String? get errorMessage => _errorMessage;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedCookie = prefs.getString(_keyCookie);
+    final normalized =
+        savedCookie != null ? JioSaavnService.normalizeCookieInput(savedCookie) : '';
+    _cookie = normalized.isNotEmpty ? normalized : null;
+
+    final rawProfile = prefs.getString(_keyProfile);
+    if (rawProfile != null && rawProfile.isNotEmpty) {
+      try {
+        _profile = JioSaavnUserProfile.fromJson(
+          jsonDecode(rawProfile) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+
+    notifyListeners();
+
+    if (isSignedIn) {
+      unawaited(refreshLibrary());
+    }
+  }
+
+  Future<bool> signInWithCookie(String rawCookie) async {
+    final normalized = JioSaavnService.normalizeCookieInput(rawCookie);
+    if (normalized.isEmpty) {
+      _errorMessage = 'Please provide a valid JioSaavn session cookie.';
       notifyListeners();
-    } else {
-      _errorMessage = null;
-      unawaited(refreshRemoteData());
+      return false;
+    }
+
+    _isAuthorizing = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final user = await JioSaavnService.instance.fetchCurrentUser(normalized);
+      if (_disposed) return false;
+
+      _cookie = normalized;
+      _profile = user;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyCookie, normalized);
+      await prefs.setString(_keyProfile, jsonEncode(user.toJson()));
+
+      notifyListeners();
+      await refreshLibrary();
+      return true;
+    } on JioSaavnAuthExpiredException catch (e) {
+      _errorMessage = e.message;
+      return false;
+    } catch (e) {
+      _errorMessage = 'Could not verify JioSaavn sign-in: $e';
+      return false;
+    } finally {
+      _isAuthorizing = false;
+      notifyListeners();
     }
   }
 
-  void _handlePlayerStateChanged(SpotifyPlayerState state) {
-    _isConnected = true;
-    _applyPlayerState(state);
+  Future<void> signOut() async {
+    _cookie = null;
+    _profile = null;
+    _playlists = [];
+    _likedTracks = [];
+    _errorMessage = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyCookie);
+    await prefs.remove(_keyProfile);
+    notifyListeners();
   }
 
-  void _applyPlayerState(SpotifyPlayerState state) {
-    _playerState = state;
-    _syncPositionTicker();
+  Future<void> refreshLibrary() async {
+    final cookie = _cookie;
+    if (cookie == null || cookie.isEmpty) return;
+
+    _isLoadingLibrary = true;
+    _errorMessage = null;
     notifyListeners();
 
-    final imageUri = state.imageUri;
-    if (imageUri != null &&
-        imageUri.isNotEmpty &&
-        imageUri != _loadedArtUri) {
-      _loadedArtUri = imageUri;
-      unawaited(_fetchTrackArt(imageUri));
-    } else if (imageUri == null || imageUri.isEmpty) {
-      _loadedArtUri = null;
-      _currentArtBytes = null;
+    try {
+      final profileFuture = JioSaavnService.instance.fetchCurrentUser(cookie);
+      final index = await JioSaavnService.instance.fetchLibraryIndex(cookie);
+      final libraryResults = await Future.wait([
+        profileFuture,
+        JioSaavnService.instance.fetchUserPlaylists(cookie, index: index),
+        JioSaavnService.instance.fetchLikedSongs(cookie, index: index),
+      ]);
+      if (_disposed) return;
+
+      _profile = libraryResults[0] as JioSaavnUserProfile;
+      _playlists = libraryResults[1] as List<JioSaavnPlaylistItem>;
+      _likedTracks = libraryResults[2] as List<JioSaavnTrackItem>;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyProfile, jsonEncode(_profile!.toJson()));
+    } on JioSaavnAuthExpiredException {
+      _cookie = null;
+      _profile = null;
+      _errorMessage = 'JioSaavn session expired. Please sign in again.';
+    } catch (e) {
+      _errorMessage = 'Could not load JioSaavn library: $e';
+    } finally {
+      _isLoadingLibrary = false;
+      notifyListeners();
     }
   }
 
-  Future<void> _fetchTrackArt(String imageUri) async {
-    final bytes = await SpotifyService.instance.getTrackImage(imageUri);
-    if (_disposed || _loadedArtUri != imageUri) return;
-    _currentArtBytes = bytes;
-    notifyListeners();
-  }
-
-  void _syncPositionTicker() {
-    _positionTicker?.cancel();
-    _positionTicker = null;
-    final state = _playerState;
-    if (_disposed || !_isConnected || state == null || state.isPaused) return;
-
-    _positionTicker = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      final current = _playerState;
-      if (_disposed || !_isConnected || current == null || current.isPaused) {
-        _positionTicker?.cancel();
-        _positionTicker = null;
-        return;
-      }
-      final nextMs = (current.positionMs + 500).clamp(
-        0,
-        current.durationMs > 0 ? current.durationMs : current.positionMs + 500,
+  Future<List<JioSaavnTrackItem>> fetchPlaylistTracks(
+    JioSaavnPlaylistItem playlist,
+  ) async {
+    final cookie = _cookie;
+    try {
+      return await JioSaavnService.instance.fetchPlaylistTracks(
+        playlist.id,
+        fallbackSongIds: playlist.songIds,
+        cookie: cookie,
       );
-      _playerState = current.copyWith(positionMs: nextMs);
+    } on JioSaavnAuthExpiredException {
+      _cookie = null;
+      _profile = null;
+      _errorMessage = 'JioSaavn session expired. Please sign in again.';
       notifyListeners();
-    });
+      return const [];
+    } catch (e) {
+      _errorMessage = 'Unable to load playlist tracks: $e';
+      notifyListeners();
+      return const [];
+    }
+  }
+
+  Future<SongItem?> resolveTrackForDwani(
+    JioSaavnTrackItem track, {
+    String countryCode = 'IN',
+  }) async {
+    final query = track.searchQuery;
+    if (query.isEmpty) return null;
+
+    try {
+      final candidates = debugDwaniSearcher != null
+          ? await debugDwaniSearcher!(query)
+          : (await YtMusicService.instance.search(
+              query,
+              filter: SearchFilter.songs,
+              countryCode: countryCode,
+            ))
+              .songs;
+      if (candidates.isEmpty) return null;
+
+      final best = candidates.first;
+      return best.thumbnailUrl.isNotEmpty || track.imageUrl.isEmpty
+          ? best
+          : SongItem(
+              videoId: best.videoId,
+              title: best.title,
+              artists: best.artists,
+              album: best.album,
+              durationSeconds: best.durationSeconds,
+              durationText: best.durationText,
+              thumbnailUrl: track.imageUrl,
+              isExplicit: best.isExplicit,
+              views: best.views,
+            );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<SongItem?> playTrackInDwani(
+    JioSaavnTrackItem track,
+    DwaniPlayerProvider dwaniPlayer, {
+    String countryCode = 'IN',
+  }) async {
+    final resolved = await resolveTrackForDwani(
+      track,
+      countryCode: countryCode,
+    );
+    if (resolved == null) {
+      _errorMessage = 'No matching stream found in Dwani for "${track.title}".';
+      notifyListeners();
+      return null;
+    }
+    await dwaniPlayer.playSong(resolved);
+    return resolved;
+  }
+
+  Future<int> playTracksInDwani(
+    List<JioSaavnTrackItem> tracks,
+    DwaniPlayerProvider dwaniPlayer, {
+    int startIndex = 0,
+    bool shuffle = false,
+    String countryCode = 'IN',
+  }) async {
+    if (tracks.isEmpty) return 0;
+
+    final gen = ++_queuePrepGen;
+    _isPreparingQueue = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final ordered = <JioSaavnTrackItem>[];
+    if (shuffle) {
+      ordered.addAll(tracks);
+      ordered.shuffle(Random());
+    } else {
+      final safeStart = startIndex.clamp(0, tracks.length - 1);
+      ordered.addAll(tracks.sublist(safeStart));
+      ordered.addAll(tracks.sublist(0, safeStart));
+    }
+
+    final limited = ordered.take(30).toList();
+    SongItem? firstSong;
+    int firstIdx = -1;
+
+    try {
+      for (int i = 0; i < limited.length; i++) {
+        if (_disposed || gen != _queuePrepGen) return 0;
+        final resolved = await resolveTrackForDwani(
+          limited[i],
+          countryCode: countryCode,
+        );
+        if (resolved != null) {
+          firstSong = resolved;
+          firstIdx = i;
+          break;
+        }
+      }
+
+      if (firstSong == null) {
+        _errorMessage =
+            'Could not find playable streams for these JioSaavn tracks.';
+        return 0;
+      }
+
+      if (_disposed || gen != _queuePrepGen) return 0;
+      await dwaniPlayer.playSong(
+        firstSong,
+        newQueue: [firstSong],
+        autoFetchRadio: false,
+      );
+
+      int queuedCount = 1;
+      final remaining = limited.sublist(firstIdx + 1);
+      for (int i = 0; i < remaining.length; i += 3) {
+        if (_disposed || gen != _queuePrepGen) break;
+        if (!dwaniPlayer.queue.any((s) => s.videoId == firstSong!.videoId)) {
+          break;
+        }
+        final batch = remaining.sublist(i, min(i + 3, remaining.length));
+        final resolvedBatch = await Future.wait(
+          batch.map(
+            (t) => resolveTrackForDwani(t, countryCode: countryCode),
+          ),
+        );
+        if (_disposed || gen != _queuePrepGen) break;
+        for (final song in resolvedBatch) {
+          if (song == null) continue;
+          if (!dwaniPlayer.queue.any((s) => s.videoId == song.videoId)) {
+            dwaniPlayer.addToQueue(song);
+            queuedCount++;
+          }
+        }
+      }
+      return queuedCount;
+    } finally {
+      if (gen == _queuePrepGen) {
+        _isPreparingQueue = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<int> playPlaylistInDwani(
+    JioSaavnPlaylistItem playlist,
+    DwaniPlayerProvider dwaniPlayer, {
+    bool shuffle = false,
+    String countryCode = 'IN',
+  }) async {
+    final tracks = await fetchPlaylistTracks(playlist);
+    if (tracks.isEmpty) {
+      _errorMessage = 'No tracks found in this JioSaavn playlist.';
+      notifyListeners();
+      return 0;
+    }
+    return playTracksInDwani(
+      tracks,
+      dwaniPlayer,
+      shuffle: shuffle,
+      countryCode: countryCode,
+    );
+  }
+
+  Future<int> playLikedSongsInDwani(
+    DwaniPlayerProvider dwaniPlayer, {
+    int startIndex = 0,
+    bool shuffle = false,
+    String countryCode = 'IN',
+  }) async {
+    if (_likedTracks.isEmpty && isSignedIn) {
+      await refreshLibrary();
+    }
+    if (_likedTracks.isEmpty) {
+      _errorMessage = 'No JioSaavn Liked Songs loaded yet.';
+      notifyListeners();
+      return 0;
+    }
+    return playTracksInDwani(
+      _likedTracks,
+      dwaniPlayer,
+      startIndex: startIndex,
+      shuffle: shuffle,
+      countryCode: countryCode,
+    );
+  }
+
+  void clearError() {
+    _errorMessage = null;
+    notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _positionTicker?.cancel();
-    _positionTicker = null;
-    _connSub?.cancel();
-    _connSub = null;
-    _playerStateSub?.cancel();
-    _playerStateSub = null;
     super.dispose();
   }
 }

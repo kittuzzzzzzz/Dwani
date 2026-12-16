@@ -115,7 +115,6 @@ class LyricsService {
     SongItem song, {
     bool syncedOnly = false,
   }) async {
-    final isSaavn = JioSaavnService.isSaavnSongId(song.videoId);
     if (syncedOnly) {
       final results = await Future.wait<LyricsResult?>([
         _fetchFromLrcLib(song),
@@ -180,38 +179,22 @@ class LyricsService {
       if (candidate != null && candidate.hasSynced) return candidate;
     }
 
-    // 2. Fall back to plain lyrics ordered by provider quality & track source
-    final plainCandidates = isSaavn
-        ? [
-            saavnRes,
-            lrcRes,
-            geniusRes,
-            ytmRes,
-            lrcRedRes,
-            betterRes,
-            unisonRes,
-            plusRes,
-            simpRes,
-            biniRes,
-            megaRes,
-            kugouRes,
-            ovhRes,
-          ]
-        : [
-            lrcRes,
-            geniusRes,
-            ytmRes,
-            lrcRedRes,
-            betterRes,
-            unisonRes,
-            plusRes,
-            simpRes,
-            biniRes,
-            megaRes,
-            kugouRes,
-            saavnRes,
-            ovhRes,
-          ];
+    // 2. Fall back to plain lyrics ordered by provider quality
+    final plainCandidates = [
+      lrcRes,
+      geniusRes,
+      ytmRes,
+      lrcRedRes,
+      betterRes,
+      unisonRes,
+      plusRes,
+      simpRes,
+      biniRes,
+      megaRes,
+      kugouRes,
+      saavnRes,
+      ovhRes,
+    ];
     for (final candidate in plainCandidates) {
       if (candidate != null && candidate.hasAny) return candidate;
     }
@@ -623,11 +606,37 @@ class LyricsService {
           for (final item in rawLines) {
             if (item is! Map<String, dynamic>) continue;
             final text = (item['text'] ?? '').toString().trim();
-            if (text.isEmpty) continue;
-            plainBuf.add(text);
             final timeMs = (item['time'] as num?)?.toInt();
+            final durationMs = (item['duration'] as num?)?.toInt();
+            if (text.isEmpty) {
+              if (timeMs != null &&
+                  timeMs >= 0 &&
+                  typeStr != 'none' &&
+                  synced.isNotEmpty &&
+                  synced.last.endTimeMs == null &&
+                  timeMs > synced.last.timeMs) {
+                final prev = synced.last;
+                synced[synced.length - 1] = LyricLine(
+                  timeMs: prev.timeMs,
+                  endTimeMs: timeMs,
+                  text: prev.text,
+                  isInstrumental: prev.isInstrumental,
+                );
+              }
+              continue;
+            }
+            plainBuf.add(text);
             if (timeMs != null && timeMs >= 0 && typeStr != 'none') {
-              synced.add(LyricLine(timeMs: timeMs, text: text));
+              synced.add(
+                LyricLine(
+                  timeMs: timeMs,
+                  endTimeMs: (durationMs != null && durationMs > 0)
+                      ? timeMs + durationMs
+                      : null,
+                  text: text,
+                  isInstrumental: isInstrumentalText(text),
+                ),
+              );
             }
           }
 
@@ -1311,30 +1320,38 @@ class LyricsService {
   Future<LyricsResult?> _fetchFromJioSaavn(SongItem song) async {
     try {
       String? rawId;
-      if (JioSaavnService.isSaavnSongId(song.videoId)) {
-        rawId = JioSaavnService.rawSongId(song.videoId);
-      } else {
-        final query = '${_cleanTitle(song.title)} ${_primaryArtist(song)}'.trim();
-        if (query.isNotEmpty) {
-          final searchUri = Uri.parse(
-            '${JioSaavnService.instance.baseUrl}/api/search/songs',
-          ).replace(queryParameters: {'query': query, 'page': '0', 'limit': '3'});
-          final searchResp = await _http
-              .get(searchUri, headers: const {'Accept': 'application/json'})
-              .timeout(const Duration(seconds: 8));
-          if (searchResp.statusCode == 200) {
-            final decoded = jsonDecode(searchResp.body) as Map<String, dynamic>;
-            final results = decoded['data']?['results'] as List<dynamic>? ?? const [];
-            for (final item in results) {
-              if (item is! Map<String, dynamic>) continue;
-              final id = (item['id'] ?? '').toString().trim();
-              if (id.isEmpty) continue;
-              if (item['hasLyrics'] == true) {
-                rawId = id;
-                break;
-              }
-              rawId ??= id;
+      final query = '${_cleanTitle(song.title)} ${_primaryArtist(song)}'.trim();
+      if (query.isNotEmpty) {
+        final searchUri = Uri.https('www.jiosaavn.com', '/api.php', {
+          '__call': 'search.getResults',
+          'q': query,
+          'p': '1',
+          'n': '3',
+          'ctx': 'web6dot0',
+          'api_version': '4',
+          '_format': 'json',
+          '_marker': '0',
+        });
+        final searchResp = await _http
+            .get(searchUri, headers: const {'User-Agent': _userAgent})
+            .timeout(const Duration(seconds: 8));
+        if (searchResp.statusCode == 200) {
+          final decoded = jsonDecode(searchResp.body) as Map<String, dynamic>;
+          final results = decoded['results'] as List<dynamic>? ?? const [];
+          for (final item in results) {
+            if (item is! Map<String, dynamic>) continue;
+            final id = (item['id'] ?? '').toString().trim();
+            if (id.isEmpty) continue;
+            final moreInfo = item['more_info'] as Map<String, dynamic>?;
+            final hasLyrics = item['has_lyrics'] == true ||
+                item['has_lyrics'] == 'true' ||
+                moreInfo?['has_lyrics'] == true ||
+                moreInfo?['has_lyrics'] == 'true';
+            if (hasLyrics) {
+              rawId = id;
+              break;
             }
+            rawId ??= id;
           }
         }
       }
@@ -1616,10 +1633,25 @@ class LyricsService {
   static String _normalizeCompare(String s) =>
       s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
 
+  static bool isInstrumentalText(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    final lower = trimmed.toLowerCase();
+    if (RegExp(
+      r'^([\[(]\s*(instrumental|bgm|interlude|music|music break|instrumental break|guitar solo|solo)\s*[\])]|instrumental|bgm|interlude)$',
+    ).hasMatch(lower)) {
+      return true;
+    }
+    if (RegExp(r'^[♪♫♩♬🎵🎶•·.…~\-—–_\s]+$').hasMatch(trimmed)) {
+      return true;
+    }
+    return false;
+  }
+
   static List<LyricLine> parseLrc(String lrc) {
     final regex = RegExp(r'\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]');
     final wordTagRegex = RegExp(r'<\d{1,2}:\d{2}(?:\.\d{1,3})?>');
-    final lines = <LyricLine>[];
+    final rawEntries = <({int timeMs, String text})>[];
 
     for (final rawLine in lrc.split('\n')) {
       final matches = regex.allMatches(rawLine).toList();
@@ -1629,7 +1661,6 @@ class LyricsService {
           .replaceAll(wordTagRegex, '')
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
-      if (text.isEmpty) continue;
 
       for (final m in matches) {
         final mins = int.tryParse(m.group(1) ?? '0') ?? 0;
@@ -1637,11 +1668,35 @@ class LyricsService {
         final fracStr = (m.group(3) ?? '0').padRight(3, '0');
         final millis = int.tryParse(fracStr.substring(0, 3)) ?? 0;
         final timeMs = (mins * 60 + secs) * 1000 + millis;
-        lines.add(LyricLine(timeMs: timeMs, text: text));
+        rawEntries.add((timeMs: timeMs, text: text));
       }
     }
 
-    lines.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    rawEntries.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final lines = <LyricLine>[];
+    for (final entry in rawEntries) {
+      if (entry.text.isEmpty) {
+        if (lines.isNotEmpty &&
+            lines.last.endTimeMs == null &&
+            entry.timeMs > lines.last.timeMs) {
+          final prev = lines.last;
+          lines[lines.length - 1] = LyricLine(
+            timeMs: prev.timeMs,
+            endTimeMs: entry.timeMs,
+            text: prev.text,
+            isInstrumental: prev.isInstrumental,
+          );
+        }
+        continue;
+      }
+      lines.add(
+        LyricLine(
+          timeMs: entry.timeMs,
+          text: entry.text,
+          isInstrumental: isInstrumentalText(entry.text),
+        ),
+      );
+    }
     return lines;
   }
 
@@ -1654,6 +1709,10 @@ class LyricsService {
       r'\bbegin\s*=\s*["\x27]([^"\x27]+)["\x27]',
       caseSensitive: false,
     );
+    final endAttrRegex = RegExp(
+      r'\bend\s*=\s*["\x27]([^"\x27]+)["\x27]',
+      caseSensitive: false,
+    );
     final lines = <LyricLine>[];
 
     for (final match in pRegex.allMatches(ttmlXml)) {
@@ -1662,6 +1721,11 @@ class LyricsService {
       if (beginMatch == null) continue;
       final timeMs = _parseTtmlTimestamp(beginMatch.group(1) ?? '');
       if (timeMs == null) continue;
+      final endMatch = endAttrRegex.firstMatch(attrs);
+      final parsedEndMs =
+          endMatch != null ? _parseTtmlTimestamp(endMatch.group(1) ?? '') : null;
+      final endTimeMs =
+          (parsedEndMs != null && parsedEndMs > timeMs) ? parsedEndMs : null;
 
       var inner = match.group(2) ?? '';
       inner = inner.replaceAll(
@@ -1674,7 +1738,14 @@ class LyricsService {
           .trim();
       if (inner.isEmpty) continue;
 
-      lines.add(LyricLine(timeMs: timeMs, text: inner));
+      lines.add(
+        LyricLine(
+          timeMs: timeMs,
+          endTimeMs: endTimeMs,
+          text: inner,
+          isInstrumental: isInstrumentalText(inner),
+        ),
+      );
     }
 
     lines.sort((a, b) => a.timeMs.compareTo(b.timeMs));
@@ -1747,8 +1818,7 @@ class LyricsService {
   }
 
   static bool _looksLikeYtmVideoId(String videoId) {
-    return !JioSaavnService.isSaavnSongId(videoId) &&
-        !videoId.startsWith('local:') &&
+    return !videoId.startsWith('local:') &&
         !videoId.startsWith('spotify:') &&
         videoId.isNotEmpty;
   }

@@ -45,12 +45,22 @@ class AnimatedCoverService {
   }
 
   void invalidate(String videoId) {
-    _cache.remove(videoId);
+    _cache.removeWhere((k, _) => k == videoId || k.startsWith('$videoId|'));
   }
+
+  static String _cacheKey(
+    String videoId,
+    AnimatedCoverProviderPreference provider,
+    bool preferVertical,
+  ) =>
+      '$videoId|${provider.name}|${preferVertical ? 'v' : 's'}';
 
   Future<AnimatedCoverArt?> resolveAnimatedCover(
     SongItem song, {
     String countryCode = 'IN',
+    AnimatedCoverProviderPreference provider =
+        AnimatedCoverProviderPreference.auto,
+    bool preferVertical = false,
   }) async {
     if (song.animatedCoverUrl != null &&
         song.animatedCoverUrl!.trim().isNotEmpty) {
@@ -60,30 +70,82 @@ class AnimatedCoverService {
         sourceLabel: 'Release Video',
         source: AnimatedCoverSource.custom,
         isHls: direct.toLowerCase().contains('.m3u8'),
+        isVertical: preferVertical,
       );
     }
 
-    if (_cache.containsKey(song.videoId)) {
-      return _cache[song.videoId];
+    final key = _cacheKey(song.videoId, provider, preferVertical);
+    if (_cache.containsKey(key)) {
+      return _cache[key];
     }
 
-    final spotifyFut = _fetchFromSpotifyCanvas(song);
-    final appleFut = _fetchFromAppleMusic(song, countryCode: countryCode);
+    AnimatedCoverArt? chosen;
+    switch (provider) {
+      case AnimatedCoverProviderPreference.appleMusic:
+        chosen = await _fetchFromAppleMusic(
+          song,
+          countryCode: countryCode,
+          preferVertical: preferVertical,
+        );
+      case AnimatedCoverProviderPreference.spotifyCanvas:
+        chosen = await _fetchFromSpotifyCanvas(song);
+      case AnimatedCoverProviderPreference.betterLyrics:
+        chosen = await _fetchFromBetterLyrics(
+          song,
+          preferVertical: preferVertical,
+        );
+      case AnimatedCoverProviderPreference.itunesMusicVideo:
+        chosen = await _fetchFromItunesMusicVideo(
+          song,
+          countryCode: countryCode,
+        );
+      case AnimatedCoverProviderPreference.auto:
+        final results = await Future.wait<AnimatedCoverArt?>([
+          _fetchFromAppleMusic(
+            song,
+            countryCode: countryCode,
+            preferVertical: preferVertical,
+          ),
+          _fetchFromBetterLyrics(
+            song,
+            preferVertical: preferVertical,
+          ),
+          _fetchFromSpotifyCanvas(song),
+          _fetchFromItunesMusicVideo(
+            song,
+            countryCode: countryCode,
+          ),
+        ]);
+        final apple = results[0];
+        final betterLyrics = results[1];
+        final spotify = results[2];
+        final itunesVideo = results[3];
 
-    final results = await Future.wait<AnimatedCoverArt?>([
-      appleFut,
-      spotifyFut,
-    ]);
-    final apple = results[0];
-    final spotify = results[1];
-
-    // Prefer 1:1 square Apple Music animated cover when available; fall back to Spotify Canvas.
-    final chosen = (apple != null && !apple.isVertical)
-        ? apple
-        : (spotify ?? apple);
+        if (preferVertical) {
+          // Edge-to-edge Full Cover Art: prefer vertical 9:16 Spotify Canvas or 3:4 motion sleeves
+          if (spotify != null) {
+            chosen = spotify;
+          } else if (apple != null && apple.isVertical) {
+            chosen = apple;
+          } else if (betterLyrics != null && betterLyrics.isVertical) {
+            chosen = betterLyrics;
+          } else {
+            chosen = apple ?? betterLyrics ?? itunesVideo;
+          }
+        } else {
+          // Square sleeve: prefer 1:1 Apple Music / BetterLyrics first, then Spotify Canvas, then iTunes Video
+          if (apple != null && !apple.isVertical) {
+            chosen = apple;
+          } else if (betterLyrics != null && !betterLyrics.isVertical) {
+            chosen = betterLyrics;
+          } else {
+            chosen = spotify ?? apple ?? betterLyrics ?? itunesVideo;
+          }
+        }
+    }
 
     if (_cache.length > 150) _cache.clear();
-    _cache[song.videoId] = chosen;
+    _cache[key] = chosen;
     return chosen;
   }
 
@@ -109,13 +171,79 @@ class AnimatedCoverService {
       final canvas = await spotify.fetchCanvasUrl(trackIdOrUri);
       if (canvas == null || canvas.canvasUrl.isEmpty) return null;
 
+      final resolvedUrl = await _prepareVideoUrlForPlatform(canvas.canvasUrl);
+      if (resolvedUrl == null || resolvedUrl.isEmpty) return null;
+
       return AnimatedCoverArt(
-        videoUrl: canvas.canvasUrl,
+        videoUrl: resolvedUrl,
         sourceLabel: 'Spotify Canvas',
         source: AnimatedCoverSource.spotifyCanvas,
-        isHls: canvas.canvasUrl.toLowerCase().contains('.m3u8'),
+        isHls: resolvedUrl.toLowerCase().contains('.m3u8'),
         isVertical: true,
       );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ==================== BETTERLYRICS ARTWORK ====================
+
+  Future<AnimatedCoverArt?> _fetchFromBetterLyrics(
+    SongItem song, {
+    required bool preferVertical,
+  }) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = song.artists.isNotEmpty ? song.artists.first.name.trim() : '';
+    if (cleanTitle.isEmpty) return null;
+
+    try {
+      final uri = Uri.https('artwork.boidu.dev', '/artwork', {
+        's': cleanTitle,
+        if (artist.isNotEmpty) 'a': artist,
+      });
+      final resp = await _http
+          .get(uri, headers: const {'User-Agent': _webUserAgent})
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) return null;
+
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return null;
+
+      final candidates = <({String url, bool isVertical})>[];
+      void addCandidate(dynamic raw, bool isVertical) {
+        final url = (raw as String?)?.trim() ?? '';
+        if (url.startsWith('http://') || url.startsWith('https://')) {
+          candidates.add((url: url, isVertical: isVertical));
+        }
+      }
+
+      if (preferVertical) {
+        addCandidate(decoded['animatedVertical'], true);
+        addCandidate(decoded['videoUrlVertical'], true);
+        addCandidate(decoded['animated'], false);
+        addCandidate(decoded['videoUrl'], false);
+      } else {
+        addCandidate(decoded['animated'], false);
+        addCandidate(decoded['videoUrl'], false);
+        addCandidate(decoded['animatedVertical'], true);
+        addCandidate(decoded['videoUrlVertical'], true);
+      }
+
+      for (final candidate in candidates) {
+        final resolvedUrl = await _prepareVideoUrlForPlatform(candidate.url);
+        if (resolvedUrl != null && resolvedUrl.isNotEmpty) {
+          return AnimatedCoverArt(
+            videoUrl: resolvedUrl,
+            sourceLabel: 'BetterLyrics Artwork',
+            source: AnimatedCoverSource.betterLyrics,
+            isHls: resolvedUrl.toLowerCase().contains('.m3u8'),
+            isVertical: candidate.isVertical,
+          );
+        }
+      }
+      return null;
+    } on TimeoutException {
+      return null;
     } catch (_) {
       return null;
     }
@@ -126,6 +254,7 @@ class AnimatedCoverService {
   Future<AnimatedCoverArt?> _fetchFromAppleMusic(
     SongItem song, {
     required String countryCode,
+    required bool preferVertical,
   }) async {
     final cleanTitle = _cleanTitle(song.title);
     final artist = song.artists.isNotEmpty ? song.artists.first.name.trim() : '';
@@ -164,7 +293,8 @@ class AnimatedCoverService {
 
       final collectionId = (best['collectionId'] as num?)?.toInt();
       final collectionViewUrl = (best['collectionViewUrl'] as String?)?.trim();
-      if (collectionId == null && (collectionViewUrl == null || collectionViewUrl.isEmpty)) {
+      if (collectionId == null &&
+          (collectionViewUrl == null || collectionViewUrl.isEmpty)) {
         return null;
       }
 
@@ -188,7 +318,10 @@ class AnimatedCoverService {
       }
 
       if (editorialVideo == null) return null;
-      final picked = _pickEditorialVideoStream(editorialVideo);
+      final picked = _pickEditorialVideoStream(
+        editorialVideo,
+        preferVertical: preferVertical,
+      );
       if (picked == null) return null;
 
       final resolvedUrl = await _prepareVideoUrlForPlatform(picked.url);
@@ -200,6 +333,68 @@ class AnimatedCoverService {
         source: AnimatedCoverSource.appleMusic,
         isHls: resolvedUrl.toLowerCase().contains('.m3u8'),
         isVertical: picked.isVertical,
+      );
+    } on TimeoutException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ==================== ITUNES MUSIC VIDEO FALLBACK ====================
+
+  Future<AnimatedCoverArt?> _fetchFromItunesMusicVideo(
+    SongItem song, {
+    required String countryCode,
+  }) async {
+    final cleanTitle = _cleanTitle(song.title);
+    final artist = song.artists.isNotEmpty ? song.artists.first.name.trim() : '';
+    if (cleanTitle.isEmpty) return null;
+
+    final cc = (countryCode.trim().isEmpty || countryCode.toUpperCase() == 'ZZ')
+        ? 'us'
+        : countryCode.trim().toLowerCase();
+
+    try {
+      final searchUri = Uri.https('itunes.apple.com', '/search', {
+        'term': '$cleanTitle $artist'.trim(),
+        'entity': 'musicVideo',
+        'limit': '6',
+        'country': cc,
+      });
+      final resp = await _http
+          .get(searchUri, headers: const {'User-Agent': _webUserAgent})
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) return null;
+
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return null;
+      final items = (decoded['results'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .where((item) {
+            final url = (item['previewUrl'] as String?)?.trim() ?? '';
+            return url.startsWith('http://') || url.startsWith('https://');
+          })
+          .toList();
+      if (items.isEmpty) return null;
+
+      final best = _pickBestItunesMatch(
+        items,
+        cleanTitle: cleanTitle,
+        artist: artist,
+        album: song.album?.name,
+      );
+      if (best == null) return null;
+
+      final previewUrl = (best['previewUrl'] as String?)?.trim() ?? '';
+      if (previewUrl.isEmpty) return null;
+
+      return AnimatedCoverArt(
+        videoUrl: previewUrl,
+        sourceLabel: 'iTunes Music Video',
+        source: AnimatedCoverSource.itunesMusicVideo,
+        isHls: previewUrl.toLowerCase().contains('.m3u8'),
+        isVertical: false,
       );
     } on TimeoutException {
       return null;
@@ -223,7 +418,7 @@ class AnimatedCoverService {
 
     for (final item in items) {
       var score = 0.0;
-      final t = _normalize((item['trackName'] ?? '').toString());
+      final t = _normalize(_cleanTitle((item['trackName'] ?? '').toString()));
       final a = _normalize((item['artistName'] ?? '').toString());
       final col = _normalize((item['collectionName'] ?? '').toString());
 
@@ -328,6 +523,8 @@ class AnimatedCoverService {
         now - _appleDevTokenFetchedAtMs < 6 * 3600 * 1000) {
       return _appleDevToken;
     }
+
+    // 1. Scrape public WebPlayKit JWT from music.apple.com JS bundle
     try {
       final homeResp = await _http
           .get(
@@ -335,28 +532,52 @@ class AnimatedCoverService {
             headers: const {'User-Agent': _webUserAgent},
           )
           .timeout(const Duration(seconds: 6));
-      if (homeResp.statusCode != 200) return null;
-
-      final scriptMatch = RegExp(
-        r'''<script[^>]+src="(/assets/index[^"]+\.js)"''',
-      ).firstMatch(homeResp.body);
-      if (scriptMatch == null) return null;
-
-      final jsUri = Uri.parse('https://music.apple.com${scriptMatch.group(1)}');
-      final jsResp = await _http
-          .get(jsUri, headers: const {'User-Agent': _webUserAgent})
-          .timeout(const Duration(seconds: 6));
-      if (jsResp.statusCode != 200) return null;
-
-      final tokenMatch = RegExp(
-        r'eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
-      ).firstMatch(jsResp.body);
-      if (tokenMatch != null) {
-        _appleDevToken = tokenMatch.group(0);
-        _appleDevTokenFetchedAtMs = now;
-        return _appleDevToken;
+      if (homeResp.statusCode == 200) {
+        final scriptMatch = RegExp(
+          r'''<script[^>]+src="(/assets/index[^"]+\.js)"''',
+        ).firstMatch(homeResp.body);
+        if (scriptMatch != null) {
+          final jsUri = Uri.parse(
+            'https://music.apple.com${scriptMatch.group(1)}',
+          );
+          final jsResp = await _http
+              .get(jsUri, headers: const {'User-Agent': _webUserAgent})
+              .timeout(const Duration(seconds: 6));
+          if (jsResp.statusCode == 200) {
+            final tokenMatch = RegExp(
+              r'eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
+            ).firstMatch(jsResp.body);
+            if (tokenMatch != null) {
+              _appleDevToken = tokenMatch.group(0);
+              _appleDevTokenFetchedAtMs = now;
+              return _appleDevToken;
+            }
+          }
+        }
       }
     } catch (_) {}
+
+    // 2. Fallback: public Apple Music JWT mint endpoint
+    try {
+      final mintResp = await _http
+          .get(
+            Uri.parse('https://am-mint.binimum.org/token'),
+            headers: const {'User-Agent': _webUserAgent},
+          )
+          .timeout(const Duration(seconds: 6));
+      if (mintResp.statusCode == 200) {
+        final decoded = jsonDecode(mintResp.body);
+        if (decoded is Map<String, dynamic>) {
+          final token = (decoded['token'] as String?)?.trim() ?? '';
+          if (token.startsWith('eyJ') && token.contains('.')) {
+            _appleDevToken = token;
+            _appleDevTokenFetchedAtMs = now;
+            return _appleDevToken;
+          }
+        }
+      }
+    } catch (_) {}
+
     return null;
   }
 
@@ -396,23 +617,23 @@ class AnimatedCoverService {
   }
 
   ({String url, bool isVertical})? _pickEditorialVideoStream(
-    Map<String, dynamic> editorialVideo,
-  ) {
-    for (final key in const ['motionDetailSquare', 'motionSquareVideo1x1']) {
-      final entry = editorialVideo[key];
-      if (entry is Map) {
-        final url = (entry['video'] as String?)?.trim() ?? '';
-        if (url.isNotEmpty) {
-          return (url: url, isVertical: false);
-        }
-      }
-    }
-    for (final key in const ['motionDetailTall', 'motionTallVideo3x4']) {
-      final entry = editorialVideo[key];
-      if (entry is Map) {
-        final url = (entry['video'] as String?)?.trim() ?? '';
-        if (url.isNotEmpty) {
-          return (url: url, isVertical: true);
+    Map<String, dynamic> editorialVideo, {
+    bool preferVertical = false,
+  }) {
+    final squareKeys = const ['motionDetailSquare', 'motionSquareVideo1x1'];
+    final tallKeys = const ['motionDetailTall', 'motionTallVideo3x4'];
+    final orderedGroups = preferVertical
+        ? [(keys: tallKeys, isVertical: true), (keys: squareKeys, isVertical: false)]
+        : [(keys: squareKeys, isVertical: false), (keys: tallKeys, isVertical: true)];
+
+    for (final group in orderedGroups) {
+      for (final key in group.keys) {
+        final entry = editorialVideo[key];
+        if (entry is Map) {
+          final url = (entry['video'] as String?)?.trim() ?? '';
+          if (url.isNotEmpty) {
+            return (url: url, isVertical: group.isVertical);
+          }
         }
       }
     }
@@ -431,7 +652,7 @@ class AnimatedCoverService {
       final masterResp = await _http
           .get(masterUri, headers: const {'User-Agent': _webUserAgent})
           .timeout(const Duration(seconds: 6));
-      if (masterResp.statusCode != 200) return rawUrl;
+      if (masterResp.statusCode != 200) return null;
 
       final variantUri = _pickBestAvcVariantUri(masterUri, masterResp.body);
       final targetUri = variantUri ?? masterUri;
@@ -603,8 +824,12 @@ class AnimatedCoverService {
         .replaceAll(RegExp(r'\(Official.*?\)', caseSensitive: false), '')
         .replaceAll(RegExp(r'\[Official.*?\]', caseSensitive: false), '')
         .replaceAll(RegExp(r'\(Lyric.*?\)', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\(Audio\)', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\(feat\..*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[Lyric.*?\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\((?:Audio|Video|Music Video|Visualizer)\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[(?:Audio|Video|Music Video|Visualizer)\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\((?:feat|ft|with)\..*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*-\s*Remastered.*$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
 

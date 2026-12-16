@@ -7,7 +7,6 @@ import '../providers/dwani_provider.dart';
 import '../services/app_update_service.dart';
 import '../services/download_service.dart';
 import '../services/home_widget_service.dart';
-import '../services/jiosaavn_service.dart';
 import '../services/lyrics_service.dart';
 import '../services/shake_to_skip_service.dart';
 import '../services/ytmusic_service.dart';
@@ -109,12 +108,10 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
     });
     try {
       final country = context.read<DwaniSettingsProvider>().countryCode;
-      final detail = JioSaavnService.isSaavnBrowseId(widget.browseId)
-          ? await JioSaavnService.instance.getBrowseDetail(widget.browseId!)
-          : await YtMusicService.instance.getBrowseDetail(
-              widget.browseId!,
-              countryCode: country,
-            );
+      final detail = await YtMusicService.instance.getBrowseDetail(
+        widget.browseId!,
+        countryCode: country,
+      );
       if (!mounted) return;
       setState(() {
         _remoteDetail = detail;
@@ -466,12 +463,10 @@ class _ArtistDetailScreenState extends State<ArtistDetailScreen> {
     });
     try {
       final country = context.read<DwaniSettingsProvider>().countryCode;
-      final res = JioSaavnService.isSaavnBrowseId(widget.browseId)
-          ? await JioSaavnService.instance.getArtistDetail(widget.browseId)
-          : await YtMusicService.instance.getArtistDetail(
-              widget.browseId,
-              countryCode: country,
-            );
+      final res = await YtMusicService.instance.getArtistDetail(
+        widget.browseId,
+        countryCode: country,
+      );
       if (!mounted) return;
       setState(() {
         _detail = res;
@@ -806,6 +801,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final library = context.read<DwaniLibraryProvider>();
     final auth = context.watch<DwaniAuthProvider>();
     final spotify = maybeWatchSpotify(context);
+    final jioSaavn = maybeWatchJioSaavn(context);
     final player = context.watch<DwaniPlayerProvider>();
     final messenger = ScaffoldMessenger.of(context);
 
@@ -839,6 +835,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final showAppearance = _matchesQuery([
       'Appearance',
       'Theme',
+      'Arctic Sapphire',
       'Cyber Pulse',
       'Cyber',
       'Player Theme',
@@ -1177,13 +1174,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               _SettingsGlassRow(
                                 isDark: isDark,
                                 title: 'Spotify',
-                                subtitle: spotify?.isConnected == true
-                                    ? 'App Remote connected'
-                                    : spotify?.isSignedIn == true
-                                        ? '${spotify?.profile?.displayName ?? 'Spotify'} • ${spotify?.playlists.length ?? 0} playlists • ${spotify?.savedTracks.length ?? 0} liked'
-                                        : 'Connect your account to play your playlists and Liked Songs',
-                                trailingValue:
-                                    spotify?.isConnected == true ? 'Connected' : null,
+                                subtitle: spotify?.isSignedIn == true
+                                    ? '${spotify?.profile?.displayName ?? 'Spotify'} • ${spotify?.playlists.length ?? 0} playlists • ${spotify?.savedTracks.length ?? 0} liked'
+                                    : 'Connect your account to play your playlists and Liked Songs',
+                                trailingValue: spotify?.isSignedIn == true
+                                    ? 'Connected'
+                                    : null,
                                 showChevron: true,
                                 onTap: () {
                                   Navigator.of(context).push(
@@ -1197,8 +1193,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               _SettingsGlassRow(
                                 isDark: isDark,
                                 title: 'JioSaavn',
-                                subtitle:
-                                    '320 kbps AAC • ${JioSaavnService.instance.baseUrl}',
+                                subtitle: jioSaavn?.isSignedIn == true
+                                    ? 'Signed in as ${jioSaavn?.profile?.displayName ?? 'JioSaavn User'} • ${jioSaavn?.playlists.length ?? 0} playlists • ${jioSaavn?.likedTracks.length ?? 0} liked'
+                                    : 'Sign in to connect your playlists and Liked Songs',
+                                trailingValue: jioSaavn?.isSignedIn == true
+                                    ? 'Connected'
+                                    : null,
                                 showChevron: true,
                                 onTap: () {
                                   Navigator.of(context).push(
@@ -1441,7 +1441,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 isDark: isDark,
                                 title: 'Animated Cover Art',
                                 subtitle:
-                                    'Play looping motion sleeves from Apple Music & Spotify Canvas on Now Playing.',
+                                    'Play looping motion sleeves from Apple Music, BetterLyrics, Spotify Canvas & more.',
                                 trailing: Switch(
                                   value: settings.animatedCoverArtEnabled,
                                   activeThumbColor: Colors.white,
@@ -1452,6 +1452,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 onTap: () =>
                                     settings.setAnimatedCoverArtEnabled(
                                   !settings.animatedCoverArtEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Animated Cover Provider',
+                                subtitle:
+                                    settings.animatedCoverProvider.description,
+                                trailingValue:
+                                    settings.animatedCoverProvider.label,
+                                showChevron: true,
+                                onTap: () => _showAnimatedCoverProviderSheet(
+                                  context,
+                                  settings,
+                                  player,
                                 ),
                               ),
                               _SettingsGlassDivider(isDark: isDark),
@@ -1469,6 +1484,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 onTap: () => settings.setFullCoverArtEnabled(
                                   !settings.fullCoverArtEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Auto Play Full Cover',
+                                subtitle:
+                                    'Automatically play Canvas, motion art & videos edge-to-edge in Now Playing.',
+                                trailing: Switch(
+                                  value: settings.canvasFullCoverEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setCanvasFullCoverEnabled(val),
+                                ),
+                                onTap: () => settings.setCanvasFullCoverEnabled(
+                                  !settings.canvasFullCoverEnabled,
                                 ),
                               ),
                               _SettingsGlassDivider(isDark: isDark),
@@ -1661,6 +1693,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ),
                                     onTap: () => updater.setAutoCheckEnabled(
                                       !updater.autoCheckEnabled,
+                                    ),
+                                  ),
+                                  _SettingsGlassDivider(isDark: isDark),
+                                  _SettingsGlassRow(
+                                    isDark: isDark,
+                                    title: 'Update Notifications',
+                                    subtitle:
+                                        'Show a notification when a new update is ready',
+                                    trailing: Switch(
+                                      value: updater.updateNotificationsEnabled,
+                                      activeThumbColor: Colors.white,
+                                      activeTrackColor: glass.accentPrimary,
+                                      onChanged: (val) => updater
+                                          .setUpdateNotificationsEnabled(val),
+                                    ),
+                                    onTap: () =>
+                                        updater.setUpdateNotificationsEnabled(
+                                      !updater.updateNotificationsEnabled,
                                     ),
                                   ),
                                 ],
@@ -2060,6 +2110,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (player.currentSong != null) {
                       await player.reloadLyrics(provider: p);
                     }
+                  },
+                );
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showAnimatedCoverProviderSheet(
+    BuildContext context,
+    DwaniSettingsProvider settings,
+    DwaniPlayerProvider player,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
+              const ListTile(
+                title: Text(
+                  'Animated Cover Provider',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+                subtitle: Text(
+                  'Choose source for looping motion artwork. Spotify Canvas uses your Library > Spotify sp_dc cookie or sign-in.',
+                ),
+              ),
+              ...AnimatedCoverProviderPreference.values.map((p) {
+                final selected = p == settings.animatedCoverProvider;
+                return ListTile(
+                  leading: Icon(
+                    selected
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    color: selected ? DwaniColors.seed : null,
+                  ),
+                  title: Text(
+                    p.label,
+                    style: TextStyle(
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                  subtitle: Text(p.description),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await settings.setAnimatedCoverProvider(p);
                   },
                 );
               }),

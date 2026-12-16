@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 class SpotifyUserProfile {
@@ -151,118 +150,6 @@ class SpotifyTrackItem {
   }
 }
 
-class SpotifyRemoteItem {
-  final String id;
-  final String uri;
-  final String title;
-  final String subtitle;
-  final bool playable;
-  final bool hasChildren;
-  final String? imageUri;
-
-  const SpotifyRemoteItem({
-    required this.id,
-    required this.uri,
-    required this.title,
-    this.subtitle = '',
-    this.playable = false,
-    this.hasChildren = false,
-    this.imageUri,
-  });
-
-  factory SpotifyRemoteItem.fromMap(Map<Object?, Object?> map) {
-    return SpotifyRemoteItem(
-      id: map['id'] as String? ?? '',
-      uri: map['uri'] as String? ?? '',
-      title: map['title'] as String? ?? '',
-      subtitle: map['subtitle'] as String? ?? '',
-      playable: map['playable'] as bool? ?? false,
-      hasChildren: map['hasChildren'] as bool? ?? false,
-      imageUri: map['imageUri'] as String?,
-    );
-  }
-}
-
-class SpotifyPlayerState {
-  final String trackName;
-  final String trackUri;
-  final String artistName;
-  final String albumName;
-  final int durationMs;
-  final int positionMs;
-  final bool isPaused;
-  final bool isShuffling;
-  final String repeatMode;
-  final String? imageUri;
-
-  const SpotifyPlayerState({
-    required this.trackName,
-    required this.trackUri,
-    required this.artistName,
-    this.albumName = '',
-    this.durationMs = 0,
-    this.positionMs = 0,
-    this.isPaused = true,
-    this.isShuffling = false,
-    this.repeatMode = 'off',
-    this.imageUri,
-  });
-
-  factory SpotifyPlayerState.fromMap(Map<Object?, Object?> map) {
-    return SpotifyPlayerState(
-      trackName: (map['trackName'] as String?)?.trim().isNotEmpty == true
-          ? map['trackName'] as String
-          : 'Not Playing',
-      trackUri: map['trackUri'] as String? ?? '',
-      artistName: map['artistName'] as String? ?? '',
-      albumName: map['albumName'] as String? ?? '',
-      durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
-      positionMs: (map['positionMs'] as num?)?.toInt() ?? 0,
-      isPaused: map['isPaused'] as bool? ?? true,
-      isShuffling: map['isShuffling'] as bool? ?? false,
-      repeatMode: map['repeatMode'] as String? ?? 'off',
-      imageUri: map['imageUri'] as String?,
-    );
-  }
-
-  SpotifyPlayerState copyWith({
-    int? positionMs,
-    bool? isPaused,
-    bool? isShuffling,
-    String? repeatMode,
-  }) {
-    return SpotifyPlayerState(
-      trackName: trackName,
-      trackUri: trackUri,
-      artistName: artistName,
-      albumName: albumName,
-      durationMs: durationMs,
-      positionMs: positionMs ?? this.positionMs,
-      isPaused: isPaused ?? this.isPaused,
-      isShuffling: isShuffling ?? this.isShuffling,
-      repeatMode: repeatMode ?? this.repeatMode,
-      imageUri: imageUri,
-    );
-  }
-}
-
-class SpotifyAuthResult {
-  final String? accessToken;
-  final int expiresInSeconds;
-  final bool cancelled;
-  final String? error;
-
-  const SpotifyAuthResult({
-    this.accessToken,
-    this.expiresInSeconds = 3600,
-    this.cancelled = false,
-    this.error,
-  });
-
-  bool get isSuccess =>
-      accessToken != null && accessToken!.isNotEmpty && !cancelled;
-}
-
 class SpotifyWebTokenResult {
   final String accessToken;
   final int expirationTimestampMs;
@@ -294,16 +181,10 @@ class SpotifyCanvasResult {
 }
 
 class SpotifyService {
-  SpotifyService._() {
-    _channel.setMethodCallHandler(_handleNativeCall);
-  }
+  SpotifyService._();
 
   static final SpotifyService instance = SpotifyService._();
 
-  static const MethodChannel _channel =
-      MethodChannel('com.music.dwani.dwani_music/spotify_sdk');
-  static const String defaultRedirectUri = 'dwani-spotify://callback';
-  static const String androidPackageName = 'com.music.dwani.dwani_music';
   static const String defaultSpDcCookie =
       'AQCA29RjK9TPyxdOfJfzVyG4eEn3yrdvU97WGS3PhivRYoSFtf2ovfbcTKTI71RsoBYtJYUdk4yCACLpN0RyUHPdSoN9nG_nkp2y32M0yGQyDBkNxDGC6Au8hDO3VgpG_elW_s5bgQYDuUQB7SKHz1a6pAne-RK32XQjCiffMoXvB3baheoiA0Z48tjIVJWmw5YiQ744FQUw7CEeHA';
   static const String _defaultWebPlayerClientId =
@@ -384,254 +265,6 @@ class SpotifyService {
       return s;
     }
     return null;
-  }
-
-  final StreamController<({bool connected, String? error})> _connectionCtrl =
-      StreamController<({bool connected, String? error})>.broadcast();
-  final StreamController<SpotifyPlayerState> _playerStateCtrl =
-      StreamController<SpotifyPlayerState>.broadcast();
-
-  Stream<({bool connected, String? error})> get connectionStream =>
-      _connectionCtrl.stream;
-  Stream<SpotifyPlayerState> get playerStateStream => _playerStateCtrl.stream;
-
-  bool get isAndroidSupported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-
-  Future<dynamic> _handleNativeCall(MethodCall call) async {
-    switch (call.method) {
-      case 'onConnectionChanged':
-        final args = call.arguments as Map<Object?, Object?>?;
-        final connected = args?['connected'] as bool? ?? false;
-        final error = args?['error'] as String?;
-        _connectionCtrl.add((connected: connected, error: error));
-      case 'onPlayerStateChanged':
-        final args = call.arguments as Map<Object?, Object?>?;
-        if (args != null) {
-          _playerStateCtrl.add(SpotifyPlayerState.fromMap(args));
-        }
-    }
-    return null;
-  }
-
-  Future<bool> isSpotifyInstalled() async {
-    if (!isAndroidSupported) return false;
-    try {
-      final res =
-          await _channel.invokeMapMethod<String, dynamic>('isSpotifyInstalled');
-      return res?['installed'] as bool? ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<bool> isConnected() async {
-    if (!isAndroidSupported) return false;
-    try {
-      return await _channel.invokeMethod<bool>('isConnected') ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<SpotifyAuthResult> authorize({
-    required String clientId,
-    String redirectUri = defaultRedirectUri,
-    List<String>? scopes,
-  }) async {
-    if (!isAndroidSupported) {
-      return const SpotifyAuthResult(
-        error: 'Spotify Android SDK requires an Android device.',
-      );
-    }
-    try {
-      final res = await _channel.invokeMapMethod<String, dynamic>('authorize', {
-        'clientId': clientId.trim(),
-        'redirectUri':
-            redirectUri.trim().isNotEmpty ? redirectUri.trim() : defaultRedirectUri,
-        'scopes': ?scopes,
-      });
-      if (res == null || res['cancelled'] == true) {
-        return const SpotifyAuthResult(cancelled: true);
-      }
-      return SpotifyAuthResult(
-        accessToken: res['accessToken'] as String?,
-        expiresInSeconds: (res['expiresIn'] as num?)?.toInt() ?? 3600,
-      );
-    } on PlatformException catch (e) {
-      return SpotifyAuthResult(error: e.message ?? e.code);
-    } catch (e) {
-      return SpotifyAuthResult(error: e.toString());
-    }
-  }
-
-  Future<({bool connected, String? error})> connect({
-    required String clientId,
-    String redirectUri = defaultRedirectUri,
-    bool showAuthView = true,
-  }) async {
-    if (!isAndroidSupported) {
-      return (
-        connected: false,
-        error: 'Spotify App Remote requires an Android device.',
-      );
-    }
-    try {
-      final res = await _channel.invokeMapMethod<String, dynamic>('connect', {
-        'clientId': clientId.trim(),
-        'redirectUri':
-            redirectUri.trim().isNotEmpty ? redirectUri.trim() : defaultRedirectUri,
-        'showAuthView': showAuthView,
-      });
-      final ok = res?['connected'] as bool? ?? false;
-      return (connected: ok, error: ok ? null : 'Connection failed');
-    } on PlatformException catch (e) {
-      return (connected: false, error: e.message ?? e.code);
-    } catch (e) {
-      return (connected: false, error: e.toString());
-    }
-  }
-
-  Future<void> disconnect() async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('disconnect');
-    } catch (_) {}
-  }
-
-  Future<SpotifyPlayerState?> getPlayerState() async {
-    if (!isAndroidSupported) return null;
-    try {
-      final res =
-          await _channel.invokeMapMethod<Object?, Object?>('getPlayerState');
-      return res != null ? SpotifyPlayerState.fromMap(res) : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<bool> getCanPlayOnDemand() async {
-    if (!isAndroidSupported) return false;
-    try {
-      final res = await _channel
-          .invokeMapMethod<String, dynamic>('getUserCapabilities');
-      return res?['canPlayOnDemand'] as bool? ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<bool> playUri(String uri) async {
-    if (!isAndroidSupported) return false;
-    try {
-      return await _channel.invokeMethod<bool>('playUri', {'uri': uri}) ??
-          false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<void> pause() async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('pause');
-    } catch (_) {}
-  }
-
-  Future<void> resume() async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('resume');
-    } catch (_) {}
-  }
-
-  Future<void> skipNext() async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('skipNext');
-    } catch (_) {}
-  }
-
-  Future<void> skipPrevious() async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('skipPrevious');
-    } catch (_) {}
-  }
-
-  Future<void> seekTo(Duration position) async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('seekTo', {
-        'positionMs': position.inMilliseconds,
-      });
-    } catch (_) {}
-  }
-
-  Future<void> toggleShuffle() async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('toggleShuffle');
-    } catch (_) {}
-  }
-
-  Future<void> toggleRepeat() async {
-    if (!isAndroidSupported) return;
-    try {
-      await _channel.invokeMethod<bool>('toggleRepeat');
-    } catch (_) {}
-  }
-
-  Future<List<SpotifyRemoteItem>> getRecommendedItems({
-    String type = 'default',
-  }) async {
-    if (!isAndroidSupported) return const [];
-    try {
-      final raw = await _channel.invokeListMethod<dynamic>(
-        'getRecommendedItems',
-        {'type': type},
-      );
-      if (raw == null) return const [];
-      return raw
-          .whereType<Map<Object?, Object?>>()
-          .map(SpotifyRemoteItem.fromMap)
-          .toList();
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  Future<List<SpotifyRemoteItem>> getChildrenOfItem(
-    String uri, {
-    int perPage = 25,
-    int offset = 0,
-  }) async {
-    if (!isAndroidSupported) return const [];
-    try {
-      final raw = await _channel.invokeListMethod<dynamic>(
-        'getChildrenOfItem',
-        {'uri': uri, 'perPage': perPage, 'offset': offset},
-      );
-      if (raw == null) return const [];
-      return raw
-          .whereType<Map<Object?, Object?>>()
-          .map(SpotifyRemoteItem.fromMap)
-          .toList();
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  Future<Uint8List?> getTrackImage(String imageUri) async {
-    if (!isAndroidSupported || imageUri.isEmpty) return null;
-    try {
-      return await _channel.invokeMethod<Uint8List>(
-        'getTrackImage',
-        {'imageUri': imageUri},
-      );
-    } catch (_) {
-      return null;
-    }
   }
 
   // ==================== SPOTIFY WEB API ====================
@@ -809,19 +442,22 @@ class SpotifyService {
           )
           .timeout(const Duration(seconds: 10));
       if (resp.statusCode == 200) {
-        final sessionMatch = RegExp(
-          r'<script[^>]*id="session"[^>]*type="application/json"[^>]*>([\s\S]*?)</script>',
-          caseSensitive: false,
-        ).firstMatch(resp.body);
-        if (sessionMatch != null) {
-          final decoded = jsonDecode(sessionMatch.group(1) ?? '');
-          if (decoded is Map<String, dynamic>) {
-            final parsed = _parseWebPlayerSessionJson(decoded);
-            if (parsed != null && !parsed.isAnonymous) {
-              if (spDcCookie == null) _spDcTokenCache = parsed;
-              return parsed;
+        for (final scriptId in const ['session', 'appServerConfig']) {
+          final sessionMatch = RegExp(
+            '<script[^>]*id="$scriptId"[^>]*>([\\s\\S]*?)</script>',
+            caseSensitive: false,
+          ).firstMatch(resp.body);
+          if (sessionMatch == null) continue;
+          try {
+            final decoded = jsonDecode(sessionMatch.group(1) ?? '');
+            if (decoded is Map<String, dynamic>) {
+              final parsed = _parseWebPlayerSessionJson(decoded);
+              if (parsed != null && !parsed.isAnonymous) {
+                if (spDcCookie == null) _spDcTokenCache = parsed;
+                return parsed;
+              }
             }
-          }
+          } catch (_) {}
         }
       }
     } catch (_) {}
@@ -904,11 +540,15 @@ class SpotifyService {
   Future<String?> resolveActiveBearerToken({
     String? explicitAccessToken,
     String? spDcCookie,
+    bool forceRefresh = false,
   }) async {
     if (explicitAccessToken != null && explicitAccessToken.trim().isNotEmpty) {
       return explicitAccessToken.trim();
     }
-    final webTok = await fetchWebPlayerTokenFromSpDc(spDcCookie: spDcCookie);
+    final webTok = await fetchWebPlayerTokenFromSpDc(
+      spDcCookie: spDcCookie,
+      forceRefresh: forceRefresh,
+    );
     if (webTok != null && webTok.accessToken.isNotEmpty) {
       return webTok.accessToken;
     }
@@ -918,35 +558,98 @@ class SpotifyService {
     return null;
   }
 
+  static String _cleanTrackQueryTitle(String title) {
+    return title
+        .replaceAll(RegExp(r'\(Official.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[Official.*?\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\(Lyric.*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[Lyric.*?\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\((?:Audio|Video|Music Video|Visualizer)\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\[(?:Audio|Video|Music Video|Visualizer)\]', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\((?:feat|ft|with)\..*?\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*-\s*Remastered.*$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  static String _normalizeMatchText(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+
+  static SpotifyTrackItem? _pickBestTrackMatch(
+    List<SpotifyTrackItem> items,
+    String cleanTitle,
+    String artist,
+  ) {
+    if (items.isEmpty) return null;
+    final normTitle = _normalizeMatchText(cleanTitle);
+    final normArtist = _normalizeMatchText(artist);
+
+    SpotifyTrackItem best = items.first;
+    var bestScore = -1.0;
+
+    for (final item in items) {
+      var score = 0.0;
+      final t = _normalizeMatchText(_cleanTrackQueryTitle(item.title));
+      final a = _normalizeMatchText(item.artists);
+      if (normTitle.isNotEmpty && t.isNotEmpty) {
+        if (t == normTitle) {
+          score += 50;
+        } else if (t.contains(normTitle) || normTitle.contains(t)) {
+          score += 25;
+        }
+      }
+      if (normArtist.isNotEmpty && a.isNotEmpty) {
+        if (a == normArtist || a.contains(normArtist) || normArtist.contains(a)) {
+          score += 35;
+        }
+      }
+      if (score > bestScore) {
+        best = item;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
   Future<SpotifyTrackItem?> searchTrackForCanvas(
     String title,
     String artist, {
     String? accessToken,
     String? spDcCookie,
   }) async {
-    final token = await resolveActiveBearerToken(
+    var token = await resolveActiveBearerToken(
       explicitAccessToken: accessToken,
       spDcCookie: spDcCookie,
     );
     if (token == null || token.isEmpty) return null;
 
-    final cleanTitle = title
-        .replaceAll(RegExp(r'\(Official.*?\)', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\[Official.*?\]', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\(feat\..*?\)', caseSensitive: false), '')
-        .trim();
+    final cleanTitle = _cleanTrackQueryTitle(title);
     if (cleanTitle.isEmpty) return null;
 
     final query = artist.trim().isNotEmpty
         ? 'track:$cleanTitle artist:${artist.trim()}'
         : cleanTitle;
     try {
-      final results = await searchTracks(token, query, limit: 5);
+      var results = await searchTracks(token, query, limit: 5);
       if (results.isEmpty && artist.trim().isNotEmpty) {
-        final fallback = await searchTracks(token, '$cleanTitle $artist', limit: 5);
-        return fallback.isNotEmpty ? fallback.first : null;
+        results = await searchTracks(token, '$cleanTitle $artist', limit: 5);
       }
-      return results.isNotEmpty ? results.first : null;
+      return _pickBestTrackMatch(results, cleanTitle, artist);
+    } on SpotifyAuthExpiredException {
+      if (accessToken == null && spDcCookie == null) {
+        _spDcTokenCache = null;
+        token = await resolveActiveBearerToken(forceRefresh: true);
+        if (token != null && token.isNotEmpty) {
+          try {
+            var results = await searchTracks(token, query, limit: 5);
+            if (results.isEmpty && artist.trim().isNotEmpty) {
+              results = await searchTracks(token, '$cleanTitle $artist', limit: 5);
+            }
+            return _pickBestTrackMatch(results, cleanTitle, artist);
+          } catch (_) {}
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }
@@ -968,13 +671,58 @@ class SpotifyService {
     }
 
     final trackUri = 'spotify:track:$trackId';
-    final bearer = await resolveActiveBearerToken(
+    var bearer = await resolveActiveBearerToken(
       explicitAccessToken: accessToken,
       spDcCookie: spDcCookie,
     );
     if (bearer == null || bearer.isEmpty) return null;
 
-    final resolvedClientToken = clientToken ?? await fetchClientToken();
+    var resolvedClientToken = clientToken ?? await fetchClientToken();
+    var attempt = await _fetchCanvasWithTokens(
+      trackUri: trackUri,
+      bearer: bearer,
+      resolvedClientToken: resolvedClientToken,
+    );
+
+    if (attempt.result == null &&
+        attempt.gotUnauthorized &&
+        spDcCookie == null &&
+        accessToken == null) {
+      _spDcTokenCache = null;
+      _clientTokenCache = null;
+      _clientTokenExpiryMs = 0;
+      bearer = await resolveActiveBearerToken(forceRefresh: true);
+      if (bearer != null && bearer.isNotEmpty) {
+        resolvedClientToken = clientToken ?? await fetchClientToken(forceRefresh: true);
+        attempt = await _fetchCanvasWithTokens(
+          trackUri: trackUri,
+          bearer: bearer,
+          resolvedClientToken: resolvedClientToken,
+        );
+      }
+    }
+
+    if (attempt.result != null) {
+      _canvasCache[trackId] = attempt.result;
+      return attempt.result;
+    }
+    if (attempt.hadDefinitiveResponse) {
+      _canvasCache[trackId] = null;
+    }
+    return null;
+  }
+
+  Future<({
+    SpotifyCanvasResult? result,
+    bool gotUnauthorized,
+    bool hadDefinitiveResponse,
+  })> _fetchCanvasWithTokens({
+    required String trackUri,
+    required String bearer,
+    required String? resolvedClientToken,
+  }) async {
+    var gotUnauthorized = false;
+    var hadDefinitiveResponse = false;
 
     // 1. Pathfinder GraphQL `canvas` query
     try {
@@ -1004,13 +752,20 @@ class SpotifyService {
           )
           .timeout(const Duration(seconds: 8));
       if (resp.statusCode == 200) {
+        hadDefinitiveResponse = true;
         final decoded = jsonDecode(resp.body);
         final url = _extractCanvasMp4UrlFromJson(decoded);
         if (url != null) {
-          final res = SpotifyCanvasResult(trackUri: trackUri, canvasUrl: url);
-          _canvasCache[trackId] = res;
-          return res;
+          return (
+            result: SpotifyCanvasResult(trackUri: trackUri, canvasUrl: url),
+            gotUnauthorized: false,
+            hadDefinitiveResponse: true,
+          );
         }
+      } else if (resp.statusCode == 401) {
+        gotUnauthorized = true;
+      } else if (resp.statusCode == 404) {
+        hadDefinitiveResponse = true;
       }
     } catch (_) {}
 
@@ -1031,18 +786,30 @@ class SpotifyService {
             body: encodeCanvasRequestProtobuf(trackUri),
           )
           .timeout(const Duration(seconds: 8));
-      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-        final url = extractCanvasMp4UrlFromProtobufBytes(resp.bodyBytes);
-        if (url != null) {
-          final res = SpotifyCanvasResult(trackUri: trackUri, canvasUrl: url);
-          _canvasCache[trackId] = res;
-          return res;
+      if (resp.statusCode == 200) {
+        hadDefinitiveResponse = true;
+        if (resp.bodyBytes.isNotEmpty) {
+          final url = extractCanvasMp4UrlFromProtobufBytes(resp.bodyBytes);
+          if (url != null) {
+            return (
+              result: SpotifyCanvasResult(trackUri: trackUri, canvasUrl: url),
+              gotUnauthorized: false,
+              hadDefinitiveResponse: true,
+            );
+          }
         }
+      } else if (resp.statusCode == 401) {
+        gotUnauthorized = true;
+      } else if (resp.statusCode == 404) {
+        hadDefinitiveResponse = true;
       }
     } catch (_) {}
 
-    _canvasCache[trackId] = null;
-    return null;
+    return (
+      result: null,
+      gotUnauthorized: gotUnauthorized,
+      hadDefinitiveResponse: hadDefinitiveResponse,
+    );
   }
 
   /// Encodes `CanvasRequest { repeated Track tracks = 1; }` with
@@ -1102,9 +869,6 @@ class SpotifyService {
     return null;
   }
 
-  @visibleForTesting
-  Future<void> debugHandleMethodCall(MethodCall call) =>
-      _handleNativeCall(call);
 }
 
 class SpotifyAuthExpiredException implements Exception {

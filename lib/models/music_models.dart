@@ -400,9 +400,36 @@ class ArtistDetail {
 
 class LyricLine {
   final int timeMs;
+  final int? endTimeMs;
   final String text;
+  final bool isInstrumental;
 
-  const LyricLine({required this.timeMs, required this.text});
+  const LyricLine({
+    required this.timeMs,
+    required this.text,
+    this.endTimeMs,
+    this.isInstrumental = false,
+  });
+}
+
+class SyncedLyricCue {
+  final int activeIndex;
+  final int displayIndex;
+  final bool isInstrumental;
+  final bool isWaitingForWords;
+  final int segmentStartMs;
+  final int segmentEndMs;
+  final double progress;
+
+  const SyncedLyricCue({
+    required this.activeIndex,
+    required this.displayIndex,
+    required this.isInstrumental,
+    this.isWaitingForWords = false,
+    required this.segmentStartMs,
+    required this.segmentEndMs,
+    required this.progress,
+  });
 }
 
 class LyricsResult {
@@ -423,6 +450,148 @@ class LyricsResult {
   bool get hasSynced => syncedLines.isNotEmpty;
   bool get hasAny =>
       syncedLines.isNotEmpty || (plainLyrics != null && plainLyrics!.trim().isNotEmpty);
+
+  SyncedLyricCue? resolveCueAt(
+    int posMs, {
+    int totalMs = 0,
+    int leadMs = 180,
+  }) {
+    if (syncedLines.isEmpty) return null;
+
+    int activeIdx = -1;
+    for (int i = 0; i < syncedLines.length; i++) {
+      if (syncedLines[i].timeMs <= posMs + leadMs) {
+        activeIdx = i;
+      } else {
+        break;
+      }
+    }
+
+    // 1. Intro BGM before first vocal line
+    if (activeIdx < 0) {
+      final firstLine = syncedLines.first;
+      final firstStartMs = firstLine.timeMs;
+      if (firstStartMs >= 2500) {
+        final dur = firstStartMs.clamp(1, 600000);
+        return SyncedLyricCue(
+          activeIndex: -1,
+          displayIndex: 0,
+          isInstrumental: true,
+          isWaitingForWords: true,
+          segmentStartMs: 0,
+          segmentEndMs: firstStartMs,
+          progress: (posMs / dur).clamp(0.0, 1.0),
+        );
+      }
+      final nextMs = syncedLines.length > 1
+          ? syncedLines[1].timeMs
+          : (totalMs > firstStartMs ? totalMs : firstStartMs + 4000);
+      return SyncedLyricCue(
+        activeIndex: -1,
+        displayIndex: 0,
+        isInstrumental: firstLine.isInstrumental,
+        isWaitingForWords: firstLine.isInstrumental,
+        segmentStartMs: firstStartMs,
+        segmentEndMs: nextMs,
+        progress: 0.0,
+      );
+    }
+
+    final line = syncedLines[activeIdx];
+
+    // 2. Explicit instrumental / BGM marker line
+    if (line.isInstrumental) {
+      final hasSungBefore =
+          syncedLines.take(activeIdx).any((l) => !l.isInstrumental);
+      final endMs = line.endTimeMs ??
+          (activeIdx + 1 < syncedLines.length
+              ? syncedLines[activeIdx + 1].timeMs
+              : (totalMs > line.timeMs ? totalMs : line.timeMs + 6000));
+      final segDur = (endMs - line.timeMs).clamp(600, 180000);
+      return SyncedLyricCue(
+        activeIndex: activeIdx,
+        displayIndex: activeIdx,
+        isInstrumental: true,
+        isWaitingForWords: !hasSungBefore,
+        segmentStartMs: line.timeMs,
+        segmentEndMs: endMs,
+        progress: ((posMs - line.timeMs) / segDur).clamp(0.0, 1.0),
+      );
+    }
+
+    // 3. Interlude BGM break between this line and the next line
+    if (activeIdx + 1 < syncedLines.length) {
+      final nextLine = syncedLines[activeIdx + 1];
+      if (line.endTimeMs != null) {
+        final lineEnd = line.endTimeMs!;
+        final gapAfterEnd = nextLine.timeMs - lineEnd;
+        if (gapAfterEnd >= 4000 &&
+            posMs >= lineEnd + 350 &&
+            nextLine.timeMs - posMs >= 1200) {
+          final segDur = (nextLine.timeMs - lineEnd).clamp(600, 180000);
+          return SyncedLyricCue(
+            activeIndex: activeIdx,
+            displayIndex: activeIdx,
+            isInstrumental: true,
+            segmentStartMs: lineEnd,
+            segmentEndMs: nextLine.timeMs,
+            progress: ((posMs - lineEnd) / segDur).clamp(0.0, 1.0),
+          );
+        }
+      } else {
+        final gapMs = nextLine.timeMs - line.timeMs;
+        final estimatedSungMs =
+            (line.text.length * 95 + 2200).clamp(3500, 8000);
+        if (gapMs >= 10000 &&
+            posMs >= line.timeMs + estimatedSungMs &&
+            nextLine.timeMs - posMs >= 1800) {
+          final segStart = line.timeMs + estimatedSungMs;
+          final segDur = (nextLine.timeMs - segStart).clamp(600, 180000);
+          return SyncedLyricCue(
+            activeIndex: activeIdx,
+            displayIndex: activeIdx,
+            isInstrumental: true,
+            segmentStartMs: segStart,
+            segmentEndMs: nextLine.timeMs,
+            progress: ((posMs - segStart) / segDur).clamp(0.0, 1.0),
+          );
+        }
+      }
+    } else if (totalMs > 0) {
+      // 4. Outro BGM after final vocal line
+      final outroStartMs = line.endTimeMs ??
+          (line.timeMs + (line.text.length * 95 + 2200).clamp(3500, 8000));
+      if (totalMs - outroStartMs >= 5000 &&
+          posMs >= outroStartMs + 350 &&
+          posMs < totalMs - 400) {
+        final segDur = (totalMs - outroStartMs).clamp(600, 180000);
+        return SyncedLyricCue(
+          activeIndex: activeIdx,
+          displayIndex: activeIdx,
+          isInstrumental: true,
+          segmentStartMs: outroStartMs,
+          segmentEndMs: totalMs,
+          progress: ((posMs - outroStartMs) / segDur).clamp(0.0, 1.0),
+        );
+      }
+    }
+
+    // 5. Active vocal lyric line
+    final startMs = line.timeMs;
+    final endMs = line.endTimeMs ??
+        (activeIdx + 1 < syncedLines.length
+            ? syncedLines[activeIdx + 1].timeMs
+            : (totalMs > startMs ? totalMs : startMs + 4000));
+    final lineDur = (endMs - startMs).clamp(600, 9000);
+    return SyncedLyricCue(
+      activeIndex: activeIdx,
+      displayIndex: activeIdx,
+      isInstrumental: false,
+      segmentStartMs: startMs,
+      segmentEndMs: endMs,
+      progress: ((posMs - startMs) / lineDur).clamp(0.0, 1.0),
+    );
+  }
 }
 
 class LocalPlaylist {
@@ -521,7 +690,41 @@ class SystemEqResult {
   });
 }
 
-enum AnimatedCoverSource { appleMusic, spotifyCanvas, custom }
+enum AnimatedCoverSource {
+  appleMusic,
+  spotifyCanvas,
+  betterLyrics,
+  itunesMusicVideo,
+  custom,
+}
+
+enum AnimatedCoverProviderPreference {
+  auto(
+    'Auto (Best Match)',
+    'Combines Apple Music, BetterLyrics, Spotify Canvas & iTunes Video',
+  ),
+  appleMusic(
+    'Apple Music Motion',
+    'Official looping 1:1 & 3:4 album motion artwork',
+  ),
+  spotifyCanvas(
+    'Spotify Canvas',
+    'Vertical 9:16 looping track canvases via Spotify',
+  ),
+  betterLyrics(
+    'BetterLyrics Artwork',
+    'Fast pre-indexed Apple Motion sleeves via artwork.boidu.dev',
+  ),
+  itunesMusicVideo(
+    'iTunes Music Video',
+    'Official music video preview loops (zero auth fallback)',
+  );
+
+  final String label;
+  final String description;
+
+  const AnimatedCoverProviderPreference(this.label, this.description);
+}
 
 class AnimatedCoverArt {
   final String videoUrl;

@@ -41,15 +41,15 @@ data class DwaniWidgetState(
     val isLiked: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val themeMode: String = "dark",
+    val themeMode: String = "arcticBlue",
     val isDark: Boolean = true,
-    val bgStartColor: Int = 0xFF0B0D1D.toInt(),
-    val bgEndColor: Int = 0xFF070811.toInt(),
-    val topRightGlowColor: Int = 0xFF6B5BFF.toInt(),
-    val topLeftGlowColor: Int = 0xFF3FDFFF.toInt(),
-    val accentPrimaryColor: Int = 0xFF5CEBFF.toInt(),
-    val accentSecondaryColor: Int = 0xFF7C5CFF.toInt(),
-    val accentTertiaryColor: Int = 0xFFB94CFF.toInt(),
+    val bgStartColor: Int = 0xFF071224.toInt(),
+    val bgEndColor: Int = 0xFF050B16.toInt(),
+    val topRightGlowColor: Int = 0xFF3B82F6.toInt(),
+    val topLeftGlowColor: Int = 0xFF60A5FA.toInt(),
+    val accentPrimaryColor: Int = 0xFF60A5FA.toInt(),
+    val accentSecondaryColor: Int = 0xFF3B82F6.toInt(),
+    val accentTertiaryColor: Int = 0xFF38BDF8.toInt(),
 ) {
     val progressPermille: Int
         get() = if (durationMs > 0L) {
@@ -77,15 +77,15 @@ data class DwaniWidgetState(
                 isLiked = prefs.getBoolean("isLiked", false),
                 positionMs = prefs.getLong("positionMs", 0L),
                 durationMs = prefs.getLong("durationMs", 0L),
-                themeMode = prefs.getString("themeMode", "dark") ?: "dark",
+                themeMode = prefs.getString("themeMode", "arcticBlue") ?: "arcticBlue",
                 isDark = prefs.getBoolean("isDark", true),
-                bgStartColor = prefs.getInt("bgStartColor", 0xFF0B0D1D.toInt()),
-                bgEndColor = prefs.getInt("bgEndColor", 0xFF070811.toInt()),
-                topRightGlowColor = prefs.getInt("topRightGlowColor", 0xFF6B5BFF.toInt()),
-                topLeftGlowColor = prefs.getInt("topLeftGlowColor", 0xFF3FDFFF.toInt()),
-                accentPrimaryColor = prefs.getInt("accentPrimaryColor", 0xFF5CEBFF.toInt()),
-                accentSecondaryColor = prefs.getInt("accentSecondaryColor", 0xFF7C5CFF.toInt()),
-                accentTertiaryColor = prefs.getInt("accentTertiaryColor", 0xFFB94CFF.toInt()),
+                bgStartColor = prefs.getInt("bgStartColor", 0xFF071224.toInt()),
+                bgEndColor = prefs.getInt("bgEndColor", 0xFF050B16.toInt()),
+                topRightGlowColor = prefs.getInt("topRightGlowColor", 0xFF3B82F6.toInt()),
+                topLeftGlowColor = prefs.getInt("topLeftGlowColor", 0xFF60A5FA.toInt()),
+                accentPrimaryColor = prefs.getInt("accentPrimaryColor", 0xFF60A5FA.toInt()),
+                accentSecondaryColor = prefs.getInt("accentSecondaryColor", 0xFF3B82F6.toInt()),
+                accentTertiaryColor = prefs.getInt("accentTertiaryColor", 0xFF38BDF8.toInt()),
             )
         }
 
@@ -159,22 +159,22 @@ object DwaniWidgetBridge {
                         .coerceAtLeast(0L),
                     durationMs = (call.argument<Number>("durationMs")?.toLong() ?: 0L)
                         .coerceAtLeast(0L),
-                    themeMode = call.argument<String>("themeMode") ?: "dark",
+                    themeMode = call.argument<String>("themeMode") ?: "arcticBlue",
                     isDark = call.argument<Boolean>("isDark") ?: true,
                     bgStartColor = call.argument<Number>("bgStartColor")?.toInt()
-                        ?: 0xFF0B0D1D.toInt(),
+                        ?: 0xFF071224.toInt(),
                     bgEndColor = call.argument<Number>("bgEndColor")?.toInt()
-                        ?: 0xFF070811.toInt(),
+                        ?: 0xFF050B16.toInt(),
                     topRightGlowColor = call.argument<Number>("topRightGlowColor")?.toInt()
-                        ?: 0xFF6B5BFF.toInt(),
+                        ?: 0xFF3B82F6.toInt(),
                     topLeftGlowColor = call.argument<Number>("topLeftGlowColor")?.toInt()
-                        ?: 0xFF3FDFFF.toInt(),
+                        ?: 0xFF60A5FA.toInt(),
                     accentPrimaryColor = call.argument<Number>("accentPrimaryColor")?.toInt()
-                        ?: 0xFF5CEBFF.toInt(),
+                        ?: 0xFF60A5FA.toInt(),
                     accentSecondaryColor = call.argument<Number>("accentSecondaryColor")?.toInt()
-                        ?: 0xFF7C5CFF.toInt(),
+                        ?: 0xFF3B82F6.toInt(),
                     accentTertiaryColor = call.argument<Number>("accentTertiaryColor")?.toInt()
-                        ?: 0xFFB94CFF.toInt(),
+                        ?: 0xFF38BDF8.toInt(),
                 )
                 DwaniWidgetState.save(context.applicationContext, state)
                 DwaniWidgetUpdater.updateAllWidgets(context.applicationContext)

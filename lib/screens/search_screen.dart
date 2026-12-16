@@ -5,23 +5,12 @@ import 'package:provider/provider.dart';
 
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
-import '../services/jiosaavn_service.dart';
 import '../services/ytmusic_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
-import 'jiosaavn_screen.dart';
-
-enum SearchSource {
-  youtubeMusic('YouTube Music'),
-  jioSaavn('JioSaavn'),
-  both('Both');
-
-  final String label;
-  const SearchSource(this.label);
-}
 
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
@@ -34,7 +23,6 @@ class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
 
-  SearchSource _source = SearchSource.youtubeMusic;
   SearchFilter _filter = SearchFilter.all;
   List<String> _suggestions = [];
   SearchResults? _results;
@@ -61,9 +49,6 @@ class _SearchScreenState extends State<SearchScreen> {
       });
       return;
     }
-    if (_source == SearchSource.jioSaavn) {
-      return;
-    }
     _debounce = Timer(const Duration(milliseconds: 280), () async {
       try {
         final list =
@@ -81,14 +66,12 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _executeSearch(
     String query, {
     SearchFilter? filter,
-    SearchSource? source,
   }) async {
     _debounce?.cancel();
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
 
     final activeFilter = filter ?? _filter;
-    final activeSource = source ?? _source;
     _focusNode.unfocus();
     _controller.text = trimmed;
     _controller.selection = TextSelection.collapsed(offset: trimmed.length);
@@ -98,47 +81,17 @@ class _SearchScreenState extends State<SearchScreen> {
 
     setState(() {
       _filter = activeFilter;
-      _source = activeSource;
       _isSearching = true;
       _error = null;
       _suggestions = [];
     });
 
     try {
-      final SearchResults res;
-      switch (activeSource) {
-        case SearchSource.youtubeMusic:
-          res = await YtMusicService.instance.search(
-            trimmed,
-            filter: activeFilter,
-            countryCode: country,
-          );
-          break;
-        case SearchSource.jioSaavn:
-          res = await JioSaavnService.instance.search(
-            trimmed,
-            filter: activeFilter,
-          );
-          break;
-        case SearchSource.both:
-          final parts = await Future.wait([
-            YtMusicService.instance
-                .search(trimmed, filter: activeFilter, countryCode: country)
-                .catchError((_) => const SearchResults()),
-            JioSaavnService.instance
-                .search(trimmed, filter: activeFilter)
-                .catchError((_) => const SearchResults()),
-          ]);
-          final ytm = parts[0];
-          final saavn = parts[1];
-          res = SearchResults(
-            songs: _interleave(saavn.songs, ytm.songs),
-            albums: _interleave(saavn.albums, ytm.albums),
-            playlists: _interleave(saavn.playlists, ytm.playlists),
-            artists: _interleave(saavn.artists, ytm.artists),
-          );
-          break;
-      }
+      final res = await YtMusicService.instance.search(
+        trimmed,
+        filter: activeFilter,
+        countryCode: country,
+      );
       if (!mounted) return;
       setState(() {
         _results = res;
@@ -151,16 +104,6 @@ class _SearchScreenState extends State<SearchScreen> {
         _isSearching = false;
       });
     }
-  }
-
-  static List<T> _interleave<T>(List<T> first, List<T> second) {
-    final out = <T>[];
-    final maxLen = first.length > second.length ? first.length : second.length;
-    for (var i = 0; i < maxLen; i++) {
-      if (i < first.length) out.add(first[i]);
-      if (i < second.length) out.add(second[i]);
-    }
-    return out;
   }
 
   @override
@@ -187,9 +130,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   onSubmitted: (val) => _executeSearch(val),
                   style: TextStyle(color: isDark ? Colors.white : null),
                   decoration: InputDecoration(
-                    hintText: _source == SearchSource.jioSaavn
-                        ? 'Search JioSaavn songs, albums, artists...'
-                        : 'Search songs, albums, artists...',
+                    hintText: 'Search songs, albums, artists...',
                     hintStyle: TextStyle(
                       color: isDark
                           ? Colors.white.withValues(alpha: 0.48)
@@ -197,9 +138,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
                     prefixIcon: Icon(
                       Icons.search_rounded,
-                      color: _source == SearchSource.jioSaavn
-                          ? kJioSaavnTeal
-                          : glass.accentPrimary,
+                      color: glass.accentPrimary,
                     ),
                     suffixIcon: ValueListenableBuilder<TextEditingValue>(
                       valueListenable: _controller,
@@ -230,9 +169,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(18),
                       borderSide: BorderSide(
-                        color: _source == SearchSource.jioSaavn
-                            ? kJioSaavnTeal
-                            : glass.accentPrimary,
+                        color: glass.accentPrimary,
                         width: 1.4,
                       ),
                     ),
@@ -241,42 +178,6 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
                     contentPadding: const EdgeInsets.symmetric(vertical: 14),
                   ),
-                ),
-              ),
-              SizedBox(
-                height: 40,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: SearchSource.values.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, idx) {
-                    final src = SearchSource.values[idx];
-                    final selected = _source == src;
-                    final isSaavn = src == SearchSource.jioSaavn;
-                    return AuroraGlassPill(
-                      label: src.label,
-                      selected: selected,
-                      selectedGradient: isSaavn
-                          ? const [Color(0xFF2BC5B4), Color(0xFF42D9FF)]
-                          : null,
-                      selectedGlowColor: isSaavn ? kJioSaavnTeal : null,
-                      onTap: () {
-                        if (_source == src) return;
-                        if (_controller.text.trim().isNotEmpty &&
-                            (_results != null || _isSearching)) {
-                          _executeSearch(_controller.text, source: src);
-                        } else {
-                          setState(() {
-                            _source = src;
-                            if (src == SearchSource.jioSaavn) {
-                              _suggestions = [];
-                            }
-                          });
-                        }
-                      },
-                    );
-                  },
                 ),
               ),
               if (_results != null || _isSearching) ...[

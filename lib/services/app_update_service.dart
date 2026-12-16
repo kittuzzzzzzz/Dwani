@@ -9,6 +9,8 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'background_playback_service.dart';
+
 enum AppUpdateStatus {
   idle,
   checking,
@@ -34,8 +36,8 @@ class AppVersionInfo {
   final List<String> supportedAbis;
 
   const AppVersionInfo({
-    this.versionName = '1.0.1',
-    this.buildNumber = 2,
+    this.versionName = '1.0.2',
+    this.buildNumber = 3,
     this.packageName = 'com.music.dwani.dwani_music',
     this.supportedAbis = const [],
   });
@@ -197,7 +199,9 @@ class AppUpdateCheckResult {
 }
 
 class AppUpdateService extends ChangeNotifier {
-  AppUpdateService._();
+  AppUpdateService._() {
+    _channel.setMethodCallHandler(_handleMethodCall);
+  }
   static final AppUpdateService instance = AppUpdateService._();
 
   static const MethodChannel _channel =
@@ -205,6 +209,9 @@ class AppUpdateService extends ChangeNotifier {
 
   static const String _prefSourceUrl = 'dwani_app_update_source_url';
   static const String _prefAutoCheck = 'dwani_app_update_auto_check';
+  static const String _prefUpdateNotifications =
+      'dwani_app_update_notifications_enabled';
+  static const String _prefNotifiedVersion = 'dwani_app_update_notified_version';
   static const String _prefSkippedVersion = 'dwani_app_update_skipped_version';
   static const String _prefLastCheckedAtMs = 'dwani_app_update_last_checked_ms';
 
@@ -223,6 +230,10 @@ class AppUpdateService extends ChangeNotifier {
   TargetPlatform? debugPlatformOverride;
   @visibleForTesting
   Future<Directory> Function()? debugCacheDirectoryProvider;
+  @visibleForTesting
+  Future<void> Function(AppReleaseInfo release)? debugOnNotifyUpdateAvailable;
+
+  VoidCallback? onOpenUpdateSheetRequested;
 
   http.Client get _http => debugClient ?? _client;
   TargetPlatform get _platform =>
@@ -234,6 +245,8 @@ class AppUpdateService extends ChangeNotifier {
   String _resolvedEndpointUrl = '';
   AppUpdateSourceType _sourceType = AppUpdateSourceType.unconfigured;
   bool _autoCheckEnabled = true;
+  bool _updateNotificationsEnabled = true;
+  String? _lastNotifiedVersion;
   String? _skippedVersion;
   int _lastCheckedAtMs = 0;
 
@@ -245,6 +258,7 @@ class AppUpdateService extends ChangeNotifier {
   String? _errorMessage;
   bool _cancelRequested = false;
   bool _configLoaded = false;
+  bool _bannerDismissed = false;
 
   AppVersionInfo get currentVersion => _currentVersion;
   AppUpdateStatus get status => _status;
@@ -255,7 +269,10 @@ class AppUpdateService extends ChangeNotifier {
       _sourceType != AppUpdateSourceType.unconfigured &&
       _resolvedEndpointUrl.isNotEmpty;
   bool get autoCheckEnabled => _autoCheckEnabled;
+  bool get updateNotificationsEnabled => _updateNotificationsEnabled;
+  String? get lastNotifiedVersion => _lastNotifiedVersion;
   String? get skippedVersion => _skippedVersion;
+  bool get isUpdateBannerDismissed => _bannerDismissed;
   DateTime? get lastCheckedAt => _lastCheckedAtMs > 0
       ? DateTime.fromMillisecondsSinceEpoch(_lastCheckedAtMs)
       : null;
@@ -266,6 +283,18 @@ class AppUpdateService extends ChangeNotifier {
   int get downloadedBytes => _downloadedBytes;
   int get totalBytes => _totalBytes;
   String? get errorMessage => _errorMessage;
+
+  Future<dynamic> _handleMethodCall(MethodCall call) async {
+    if (call.method == 'openUpdateSheet') {
+      onOpenUpdateSheetRequested?.call();
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  Future<void> debugHandleChannelCall(String method) async {
+    await _handleMethodCall(MethodCall(method));
+  }
 
   bool get hasUpdate =>
       _availableRelease != null &&
@@ -369,6 +398,9 @@ class AppUpdateService extends ChangeNotifier {
     _sourceType = normalized.type;
 
     _autoCheckEnabled = prefs.getBool(_prefAutoCheck) ?? true;
+    _updateNotificationsEnabled =
+        prefs.getBool(_prefUpdateNotifications) ?? true;
+    _lastNotifiedVersion = prefs.getString(_prefNotifiedVersion);
     _skippedVersion = prefs.getString(_prefSkippedVersion);
     _lastCheckedAtMs = prefs.getInt(_prefLastCheckedAtMs) ?? 0;
 
@@ -394,8 +426,8 @@ class AppUpdateService extends ChangeNotifier {
           _currentVersion = AppVersionInfo(
             versionName: (raw['versionName'] as String?)?.trim().isNotEmpty == true
                 ? (raw['versionName'] as String).trim()
-                : '1.0.1',
-            buildNumber: (raw['versionCode'] as num?)?.toInt() ?? 2,
+                : '1.0.2',
+            buildNumber: (raw['versionCode'] as num?)?.toInt() ?? 3,
             packageName: (raw['packageName'] as String?) ??
                 'com.music.dwani.dwani_music',
             supportedAbis: abis,
@@ -450,15 +482,128 @@ class AppUpdateService extends ChangeNotifier {
     await prefs.setBool(_prefAutoCheck, enabled);
   }
 
+  Future<void> setUpdateNotificationsEnabled(bool enabled) async {
+    _updateNotificationsEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefUpdateNotifications, enabled);
+    if (!enabled) {
+      await cancelUpdateNotification();
+    }
+  }
+
+  void dismissUpdateBanner() {
+    if (_bannerDismissed) return;
+    _bannerDismissed = true;
+    notifyListeners();
+  }
+
+  Future<bool> consumePendingOpenUpdateSheet() async {
+    if (kIsWeb || _platform != TargetPlatform.android) return false;
+    try {
+      final pending =
+          await _channel.invokeMethod<bool>('consumePendingOpenUpdateSheet');
+      return pending ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> notifyUpdateAvailable(
+    AppReleaseInfo release, {
+    bool force = false,
+  }) async {
+    if (!_updateNotificationsEnabled) return;
+    final normalized = _normalizeVersionTag(release.versionName);
+    if (!force &&
+        _lastNotifiedVersion != null &&
+        _normalizeVersionTag(_lastNotifiedVersion!) == normalized) {
+      return;
+    }
+
+    if (debugOnNotifyUpdateAvailable != null) {
+      await debugOnNotifyUpdateAvailable!(release);
+      _lastNotifiedVersion = normalized;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefNotifiedVersion, normalized);
+      return;
+    }
+
+    if (kIsWeb || _platform != TargetPlatform.android) return;
+    try {
+      final hasPerm =
+          await BackgroundPlaybackService.instance.hasNotificationPermission();
+      if (!hasPerm) {
+        final granted = await BackgroundPlaybackService.instance
+            .requestNotificationPermission();
+        if (!granted) return;
+      }
+      final body = release.releaseNotes.trim().isNotEmpty
+          ? release.releaseNotes.trim().split('\n').first.trim()
+          : 'Dwani ${release.displayVersion} is ready to download. Tap to update.';
+      final shown = await _channel.invokeMethod<bool>(
+        'showUpdateAvailableNotification',
+        {
+          'versionName': release.displayVersion,
+          'title': 'Dwani ${release.displayVersion} Available',
+          'body': body,
+        },
+      );
+      if (shown == true) {
+        _lastNotifiedVersion = normalized;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_prefNotifiedVersion, normalized);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _notifyDownloadProgress(
+    AppReleaseInfo release,
+    int progressPercent,
+  ) async {
+    if (!_updateNotificationsEnabled) return;
+    if (kIsWeb || _platform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<bool>(
+        'showUpdateDownloadProgressNotification',
+        {
+          'versionName': release.displayVersion,
+          'progress': progressPercent.clamp(0, 100),
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _notifyUpdateReady(AppReleaseInfo release) async {
+    if (!_updateNotificationsEnabled) return;
+    if (kIsWeb || _platform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<bool>(
+        'showUpdateReadyNotification',
+        {'versionName': release.displayVersion},
+      );
+    } catch (_) {}
+  }
+
+  Future<void> cancelUpdateNotification() async {
+    if (kIsWeb || _platform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod<bool>('cancelUpdateNotification');
+    } catch (_) {}
+  }
+
   Future<void> skipVersion(String versionName) async {
     _skippedVersion = versionName.trim();
+    _bannerDismissed = true;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefSkippedVersion, _skippedVersion!);
+    await cancelUpdateNotification();
     notifyListeners();
   }
 
   Future<void> clearSkippedVersion() async {
     _skippedVersion = null;
+    _bannerDismissed = false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_prefSkippedVersion);
     notifyListeners();
@@ -556,6 +701,7 @@ class AppUpdateService extends ChangeNotifier {
         _availableRelease = null;
         _downloadedFilePath = null;
         _status = AppUpdateStatus.upToDate;
+        unawaited(cancelUpdateNotification());
         notifyListeners();
         return AppUpdateCheckResult(
           updateAvailable: false,
@@ -572,6 +718,7 @@ class AppUpdateService extends ChangeNotifier {
               _normalizeVersionTag(release.versionName);
 
       _availableRelease = release;
+      _bannerDismissed = false;
 
       // Check if already downloaded on disk
       final existingPath = await _findExistingDownloadedAsset(release);
@@ -584,6 +731,10 @@ class AppUpdateService extends ChangeNotifier {
       } else {
         _downloadedFilePath = null;
         _status = AppUpdateStatus.available;
+      }
+
+      if (!isSkipped) {
+        unawaited(notifyUpdateAvailable(release));
       }
 
       notifyListeners();
@@ -661,6 +812,8 @@ class AppUpdateService extends ChangeNotifier {
       sink = tempFile.openWrite();
       var received = 0;
       var lastNotifyMs = 0;
+      var lastNotifPct = -5;
+      unawaited(_notifyDownloadProgress(release, 0));
 
       await for (final chunk in streamed.stream) {
         if (_cancelRequested) {
@@ -676,6 +829,11 @@ class AppUpdateService extends ChangeNotifier {
         if (nowMs - lastNotifyMs >= 80) {
           lastNotifyMs = nowMs;
           notifyListeners();
+          final pct = (_downloadProgress * 100).round();
+          if (pct - lastNotifPct >= 5) {
+            lastNotifPct = pct;
+            unawaited(_notifyDownloadProgress(release, pct));
+          }
         }
       }
 
@@ -730,6 +888,7 @@ class AppUpdateService extends ChangeNotifier {
       _status = canInstall
           ? AppUpdateStatus.readyToInstall
           : AppUpdateStatus.needsInstallPermission;
+      unawaited(_notifyUpdateReady(release));
       notifyListeners();
       return true;
     } on _DownloadCancelledException {
@@ -737,12 +896,14 @@ class AppUpdateService extends ChangeNotifier {
       _status = AppUpdateStatus.available;
       _downloadProgress = 0.0;
       _downloadedBytes = 0;
+      unawaited(cancelUpdateNotification());
       notifyListeners();
       return false;
     } catch (e) {
       await _cleanupTemp(sink, tempFile);
       _status = AppUpdateStatus.error;
       _errorMessage = _friendlyError(e);
+      unawaited(cancelUpdateNotification());
       notifyListeners();
       return false;
     }

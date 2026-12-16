@@ -1,128 +1,551 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../services/jiosaavn_service.dart';
-import '../theme/dwani_theme.dart';
+import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
-import '../widgets/mini_player.dart';
-import '../widgets/section_widgets.dart';
-import '../widgets/song_tile.dart';
+import 'jiosaavn_signin_screen.dart';
 
 const Color kJioSaavnTeal = Color(0xFF2BC5B4);
 
+DwaniJioSaavnProvider? maybeWatchJioSaavn(BuildContext context) {
+  try {
+    return context.watch<DwaniJioSaavnProvider>();
+  } on ProviderNotFoundException {
+    return null;
+  }
+}
+
+Future<void> showJioSaavnPlaylistSheet(
+  BuildContext context,
+  JioSaavnPlaylistItem playlist,
+) async {
+  final jioSaavn = context.read<DwaniJioSaavnProvider>();
+  final dwaniPlayer = context.read<DwaniPlayerProvider>();
+  final settings = context.read<DwaniSettingsProvider>();
+  final messenger = ScaffoldMessenger.of(context);
+  final tracksFuture = jioSaavn.fetchPlaylistTracks(playlist);
+
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheetCtx) {
+      String? loadingTrackId;
+      bool startingCollection = false;
+      return StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          Future<void> playFromList(
+            List<JioSaavnTrackItem> tracks, {
+            int startIndex = 0,
+            bool shuffle = false,
+            String? trackKey,
+          }) async {
+            setSheetState(() {
+              loadingTrackId = trackKey;
+              startingCollection = trackKey == null;
+            });
+            final queued = await jioSaavn.playTracksInDwani(
+              tracks,
+              dwaniPlayer,
+              startIndex: startIndex,
+              shuffle: shuffle,
+              countryCode: settings.countryCode,
+            );
+            if (sheetCtx.mounted) {
+              setSheetState(() {
+                loadingTrackId = null;
+                startingCollection = false;
+              });
+              if (queued > 0) Navigator.pop(sheetCtx);
+            }
+            if (queued > 0) {
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Playing "${playlist.name}" in Dwani ($queued queued)',
+                  ),
+                ),
+              );
+            } else {
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Could not find playable streams for "${playlist.name}"',
+                  ),
+                ),
+              );
+            }
+          }
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.78,
+            minChildSize: 0.45,
+            maxChildSize: 0.95,
+            builder: (ctx, scrollCtrl) {
+              return FutureBuilder<List<JioSaavnTrackItem>>(
+                future: tracksFuture,
+                builder: (context, snap) {
+                  final tracks = snap.data ?? const [];
+                  return Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+                        child: Row(
+                          children: [
+                            ArtworkImage(
+                              url: playlist.imageUrl,
+                              size: 52,
+                              borderRadius: 10,
+                              fallbackIcon: Icons.queue_music_rounded,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    playlist.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w800),
+                                  ),
+                                  Text(
+                                    '${tracks.isNotEmpty ? tracks.length : playlist.trackCount} tracks',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (tracks.isNotEmpty) ...[
+                              IconButton(
+                                tooltip: 'Shuffle in Dwani',
+                                onPressed: startingCollection
+                                    ? null
+                                    : () => playFromList(tracks, shuffle: true),
+                                icon: const Icon(Icons.shuffle_rounded),
+                              ),
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: kJioSaavnTeal,
+                                ),
+                                onPressed: startingCollection
+                                    ? null
+                                    : () => playFromList(tracks),
+                                icon: startingCollection
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(Icons.play_arrow_rounded),
+                                label: const Text('Play'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      if (snap.connectionState == ConnectionState.waiting)
+                        const Expanded(
+                          child: Center(child: CircularProgressIndicator()),
+                        )
+                      else if (tracks.isEmpty)
+                        const Expanded(
+                          child: Center(
+                            child: Text('No tracks found in this playlist.'),
+                          ),
+                        )
+                      else
+                        Expanded(
+                          child: ListView.builder(
+                            controller: scrollCtrl,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            itemCount: tracks.length,
+                            itemBuilder: (context, idx) {
+                              final t = tracks[idx];
+                              return _JioSaavnTrackTile(
+                                track: t,
+                                isLoadingDwani: loadingTrackId == t.id,
+                                onPlayDwani: () => playFromList(
+                                  tracks,
+                                  startIndex: idx,
+                                  trackKey: t.id,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              );
+            },
+          );
+        },
+      );
+    },
+  );
+}
+
+Future<void> showJioSaavnLikedSongsSheet(BuildContext context) async {
+  final jioSaavn = context.read<DwaniJioSaavnProvider>();
+  final dwaniPlayer = context.read<DwaniPlayerProvider>();
+  final settings = context.read<DwaniSettingsProvider>();
+  final messenger = ScaffoldMessenger.of(context);
+
+  if (jioSaavn.likedTracks.isEmpty && jioSaavn.isSignedIn) {
+    await jioSaavn.refreshLibrary();
+  }
+  if (!context.mounted) return;
+
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheetCtx) {
+      String? loadingTrackId;
+      bool startingCollection = false;
+      return StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final tracks = jioSaavn.likedTracks;
+          Future<void> playLiked({
+            int startIndex = 0,
+            bool shuffle = false,
+            String? trackKey,
+          }) async {
+            setSheetState(() {
+              loadingTrackId = trackKey;
+              startingCollection = trackKey == null;
+            });
+            final queued = await jioSaavn.playLikedSongsInDwani(
+              dwaniPlayer,
+              startIndex: startIndex,
+              shuffle: shuffle,
+              countryCode: settings.countryCode,
+            );
+            if (sheetCtx.mounted) {
+              setSheetState(() {
+                loadingTrackId = null;
+                startingCollection = false;
+              });
+              if (queued > 0) Navigator.pop(sheetCtx);
+            }
+            if (queued > 0) {
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Playing JioSaavn Liked Songs in Dwani ($queued queued)',
+                  ),
+                ),
+              );
+            } else {
+              messenger.showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Could not find playable streams for Liked Songs',
+                  ),
+                ),
+              );
+            }
+          }
+
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.78,
+            minChildSize: 0.45,
+            maxChildSize: 0.95,
+            builder: (ctx, scrollCtrl) {
+              return Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            gradient: const LinearGradient(
+                              colors: [Color(0xFF0E7C7B), kJioSaavnTeal],
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.favorite_rounded,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'JioSaavn Liked Songs',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(ctx)
+                                    .textTheme
+                                    .titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.w800),
+                              ),
+                              Text(
+                                '${tracks.length} tracks',
+                                style: Theme.of(ctx).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (tracks.isNotEmpty) ...[
+                          IconButton(
+                            tooltip: 'Shuffle Liked Songs',
+                            onPressed: startingCollection
+                                ? null
+                                : () => playLiked(shuffle: true),
+                            icon: const Icon(Icons.shuffle_rounded),
+                          ),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: kJioSaavnTeal,
+                            ),
+                            onPressed: startingCollection
+                                ? null
+                                : () => playLiked(),
+                            icon: startingCollection
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.play_arrow_rounded),
+                            label: const Text('Play'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  if (tracks.isEmpty)
+                    const Expanded(
+                      child: Center(
+                        child: Text('No JioSaavn Liked Songs found.'),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: ListView.builder(
+                        controller: scrollCtrl,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: tracks.length,
+                        itemBuilder: (context, idx) {
+                          final t = tracks[idx];
+                          return _JioSaavnTrackTile(
+                            track: t,
+                            isLoadingDwani: loadingTrackId == t.id,
+                            onPlayDwani: () => playLiked(
+                              startIndex: idx,
+                              trackKey: t.id,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              );
+            },
+          );
+        },
+      );
+    },
+  );
+}
+
 class JioSaavnScreen extends StatefulWidget {
-  const JioSaavnScreen({super.key});
+  final int initialTab;
+
+  const JioSaavnScreen({super.key, this.initialTab = 0});
 
   @override
   State<JioSaavnScreen> createState() => _JioSaavnScreenState();
 }
 
 class _JioSaavnScreenState extends State<JioSaavnScreen> {
-  final TextEditingController _searchCtrl = TextEditingController();
-  int _selectedCategoryIdx = 0;
-
-  JioSaavnHomeFeed? _feed;
-  SearchResults? _searchResults;
-  bool _isLoading = true;
-  bool _isSearching = false;
-  String? _error;
+  late int _selectedTab;
+  String? _loadingTrackId;
+  String? _loadingCollectionId;
 
   @override
   void initState() {
     super.initState();
-    _loadExplore();
-  }
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadExplore() async {
-    final category = JioSaavnService.exploreCategories[_selectedCategoryIdx];
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-    try {
-      final data =
-          await JioSaavnService.instance.getExploreFeed(category: category);
-      if (!mounted) return;
-      setState(() {
-        _feed = data;
-        _isLoading = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _error = 'Could not reach JioSaavn API (${JioSaavnService.instance.baseUrl}).';
-        _isLoading = false;
-      });
+    _selectedTab = widget.initialTab.clamp(0, 1);
+    final jioSaavn = context.read<DwaniJioSaavnProvider>();
+    if (jioSaavn.isSignedIn &&
+        jioSaavn.playlists.isEmpty &&
+        jioSaavn.likedTracks.isEmpty &&
+        !jioSaavn.isLoadingLibrary) {
+      jioSaavn.refreshLibrary();
     }
   }
 
-  Future<void> _runSearch(String query) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) {
-      setState(() {
-        _searchResults = null;
-        _isSearching = false;
-      });
-      return;
-    }
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _isSearching = true;
-      _error = null;
-    });
-    try {
-      final res = await JioSaavnService.instance.search(trimmed);
-      if (!mounted) return;
-      setState(() {
-        _searchResults = res;
-        _isSearching = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _error = 'JioSaavn search failed. Check your connection or API server.';
-        _isSearching = false;
-      });
-    }
-  }
-
-  Future<void> _showServerConfigSheet() async {
-    final messenger = ScaffoldMessenger.of(context);
-    final updated = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => const _JioSaavnServerSheet(),
+  Future<void> _openSignIn() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const JioSaavnSignInScreen()),
     );
-    if (updated == true && mounted) {
+  }
+
+  Future<void> _showPasteCookieDialog() async {
+    final controller = TextEditingController();
+    final cookie = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Paste JioSaavn Cookie'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Paste your www.jiosaavn.com Cookie header, DevTools "Copy as cURL", JSON cookie export, or cookies.txt:',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                maxLines: 3,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'L=...; I=...; user_id=...; or curl ...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: kJioSaavnTeal),
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Sign In'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (cookie == null || cookie.isEmpty || !mounted) return;
+    final jioSaavn = context.read<DwaniJioSaavnProvider>();
+    final ok = await jioSaavn.signInWithCookie(cookie);
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Signed in to JioSaavn!')),
+      );
+    }
+  }
+
+  Future<void> _playPlaylistInDwani(
+    JioSaavnPlaylistItem playlist, {
+    bool shuffle = false,
+  }) async {
+    final jioSaavn = context.read<DwaniJioSaavnProvider>();
+    final dwaniPlayer = context.read<DwaniPlayerProvider>();
+    final settings = context.read<DwaniSettingsProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _loadingCollectionId = playlist.id);
+    final queued = await jioSaavn.playPlaylistInDwani(
+      playlist,
+      dwaniPlayer,
+      shuffle: shuffle,
+      countryCode: settings.countryCode,
+    );
+    if (!mounted) return;
+    setState(() => _loadingCollectionId = null);
+
+    if (queued > 0) {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'JioSaavn API server set to ${JioSaavnService.instance.baseUrl}',
+            'Playing "${playlist.name}" in Dwani ($queued queued)',
           ),
         ),
       );
-      if (_searchCtrl.text.trim().isNotEmpty) {
-        _runSearch(_searchCtrl.text);
+    } else {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Could not play "${playlist.name}" in Dwani'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _playLikedInDwani({
+    int startIndex = 0,
+    bool shuffle = false,
+    String? loadingKey,
+  }) async {
+    final jioSaavn = context.read<DwaniJioSaavnProvider>();
+    final dwaniPlayer = context.read<DwaniPlayerProvider>();
+    final settings = context.read<DwaniSettingsProvider>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() {
+      if (loadingKey != null) {
+        _loadingTrackId = loadingKey;
       } else {
-        _loadExplore();
+        _loadingCollectionId = '__liked__';
       }
+    });
+    final queued = await jioSaavn.playLikedSongsInDwani(
+      dwaniPlayer,
+      startIndex: startIndex,
+      shuffle: shuffle,
+      countryCode: settings.countryCode,
+    );
+    if (!mounted) return;
+    setState(() {
+      _loadingTrackId = null;
+      _loadingCollectionId = null;
+    });
+
+    if (queued > 0) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Playing JioSaavn Liked Songs in Dwani ($queued queued)',
+          ),
+        ),
+      );
+    } else {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Could not play JioSaavn Liked Songs in Dwani'),
+        ),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final player = context.read<DwaniPlayerProvider>();
+    final jioSaavn = context.watch<DwaniJioSaavnProvider>();
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -132,501 +555,494 @@ class _JioSaavnScreenState extends State<JioSaavnScreen> {
         title: Row(
           children: [
             Container(
-              width: 30,
-              height: 30,
+              width: 28,
+              height: 28,
               decoration: BoxDecoration(
-                color: kJioSaavnTeal.withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(9),
+                color: kJioSaavnTeal.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(
                   color: kJioSaavnTeal.withValues(alpha: 0.36),
                 ),
               ),
               child: const Icon(
-                Icons.music_video_rounded,
+                Icons.music_note_rounded,
                 color: kJioSaavnTeal,
                 size: 18,
               ),
             ),
             const SizedBox(width: 10),
-            const Text(
-              'JioSaavn',
-              style: TextStyle(fontWeight: FontWeight.w800),
-            ),
+            const Text('JioSaavn'),
           ],
         ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: AuroraGlassIconButton(
-              tooltip: 'JioSaavn API Server',
-              icon: Icons.dns_outlined,
-              iconSize: 19,
-              onPressed: _showServerConfigSheet,
-            ),
+          AuroraGlassIconButton(
+            tooltip: 'Refresh JioSaavn library',
+            icon: Icons.refresh_rounded,
+            iconSize: 19,
+            onPressed: () {
+              if (jioSaavn.isSignedIn) {
+                jioSaavn.refreshLibrary();
+              } else {
+                _openSignIn();
+              }
+            },
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: AuroraBackground(
         child: SafeArea(
           bottom: false,
-          child: Stack(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
             children: [
-              RefreshIndicator(
-                color: kJioSaavnTeal,
-                onRefresh: () async {
-                  if (_searchCtrl.text.trim().isNotEmpty) {
-                    await _runSearch(_searchCtrl.text);
-                  } else {
-                    await _loadExplore();
-                  }
-                },
-                child: ListView(
-                  padding: const EdgeInsets.only(bottom: 130),
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-                      child: TextField(
-                        controller: _searchCtrl,
-                        textInputAction: TextInputAction.search,
-                        onSubmitted: _runSearch,
-                        style: TextStyle(color: isDark ? Colors.white : null),
-                        decoration: InputDecoration(
-                          hintText:
-                              'Search JioSaavn songs, albums, playlists...',
-                          prefixIcon: const Icon(
-                            Icons.search_rounded,
-                            color: kJioSaavnTeal,
-                          ),
-                          suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                            valueListenable: _searchCtrl,
-                            builder: (context, val, _) {
-                              if (val.text.isEmpty) {
-                                return const SizedBox.shrink();
-                              }
-                              return IconButton(
-                                icon: const Icon(Icons.close_rounded),
-                                onPressed: () {
-                                  _searchCtrl.clear();
-                                  setState(() {
-                                    _searchResults = null;
-                                    _error = null;
-                                  });
-                                },
-                              );
-                            },
-                          ),
-                          filled: true,
-                          fillColor: isDark
-                              ? Colors.white.withValues(alpha: 0.07)
-                              : theme.cardColor,
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            borderSide: BorderSide(
-                              color: isDark
-                                  ? Colors.white.withValues(alpha: 0.16)
-                                  : theme.colorScheme.outline
-                                      .withValues(alpha: 0.18),
-                            ),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            borderSide: const BorderSide(
-                              color: kJioSaavnTeal,
-                              width: 1.4,
-                            ),
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                        ),
-                      ),
+              if (jioSaavn.errorMessage != null)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color:
+                        theme.colorScheme.errorContainer.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: theme.colorScheme.error.withValues(alpha: 0.45),
                     ),
-                    if (_searchResults == null && !_isSearching)
-                      SizedBox(
-                        height: 44,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          itemCount: JioSaavnService.exploreCategories.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 8),
-                          itemBuilder: (context, idx) {
-                            final label = JioSaavnService.exploreCategories[idx];
-                            final selected = _selectedCategoryIdx == idx;
-                            return AuroraGlassPill(
-                              label: label,
-                              selected: selected,
-                              selectedGradient: const [
-                                Color(0xFF2BC5B4),
-                                Color(0xFF42D9FF),
-                              ],
-                              selectedGlowColor: kJioSaavnTeal,
-                              onTap: () {
-                                if (_selectedCategoryIdx == idx) return;
-                                setState(() => _selectedCategoryIdx = idx);
-                                _loadExplore();
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                if (_isLoading || _isSearching)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 64),
-                    child: Center(
-                      child: CircularProgressIndicator(color: kJioSaavnTeal),
-                    ),
-                  )
-                else if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      children: [
-                        Text(
-                          _error!,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodyMedium,
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 10,
-                          children: [
-                            FilledButton.icon(
-                              onPressed: () {
-                                if (_searchCtrl.text.trim().isNotEmpty) {
-                                  _runSearch(_searchCtrl.text);
-                                } else {
-                                  _loadExplore();
-                                }
-                              },
-                              icon: const Icon(Icons.refresh_rounded),
-                              label: const Text('Retry'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _showServerConfigSheet,
-                              icon: const Icon(Icons.dns_outlined),
-                              label: const Text('API Server'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  )
-                else if (_searchResults != null) ...[
-                  if (_searchResults!.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(32),
-                      child: Center(child: Text('No JioSaavn results found.')),
-                    )
-                  else ...[
-                    if (_searchResults!.artists.isNotEmpty)
-                      HomeCarouselSection(
-                        section: HomeSection(
-                          title: 'Artists',
-                          cards: _searchResults!.artists,
-                        ),
-                      ),
-                    if (_searchResults!.songs.isNotEmpty) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
-                        child: Row(
-                          children: [
-                            Text(
-                              'Songs',
-                              style: theme.textTheme.titleLarge?.copyWith(
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const Spacer(),
-                            TextButton(
-                              onPressed: () =>
-                                  player.playCollection(_searchResults!.songs),
-                              child: const Text('Play all'),
-                            ),
-                          ],
-                        ),
-                      ),
-                      ..._searchResults!.songs.asMap().entries.map(
-                            (e) => SongTile(
-                              song: e.value,
-                              showAlbum: true,
-                              onTap: () => player.playCollection(
-                                _searchResults!.songs,
-                                startIndex: e.key,
-                              ),
-                            ),
-                          ),
-                    ],
-                    if (_searchResults!.albums.isNotEmpty)
-                      HomeCarouselSection(
-                        section: HomeSection(
-                          title: 'Albums',
-                          cards: _searchResults!.albums,
-                        ),
-                      ),
-                    if (_searchResults!.playlists.isNotEmpty)
-                      HomeCarouselSection(
-                        section: HomeSection(
-                          title: 'Playlists',
-                          cards: _searchResults!.playlists,
-                        ),
-                      ),
-                  ],
-                ] else if (_feed != null) ...[
-                  if (_feed!.playlists.isNotEmpty)
-                    HomeCarouselSection(
-                      section: HomeSection(
-                        title:
-                            '${JioSaavnService.exploreCategories[_selectedCategoryIdx]} Playlists',
-                        subtitle: 'JIOSAAVN EDITORIAL',
-                        cards: _feed!.playlists,
-                      ),
-                    ),
-                  if (_feed!.albums.isNotEmpty)
-                    HomeCarouselSection(
-                      section: HomeSection(
-                        title: 'Albums',
-                        subtitle: 'JIOSAAVN RELEASES',
-                        cards: _feed!.albums,
-                      ),
-                    ),
-                  if (_feed!.songs.isNotEmpty) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '320 KBPS AAC',
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: kJioSaavnTeal,
-                                    letterSpacing: 1.0,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
-                                  'Top Tracks',
-                                  style: theme.textTheme.titleLarge?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () =>
-                                player.playCollection(_feed!.songs),
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                            label: const Text('Play all'),
-                          ),
-                        ],
-                      ),
-                    ),
-                    ..._feed!.songs.asMap().entries.map(
-                          (e) => SongTile(
-                            song: e.value,
-                            showAlbum: true,
-                            onTap: () => player.playCollection(
-                              _feed!.songs,
-                              startIndex: e.key,
-                            ),
-                          ),
-                        ),
-                  ],
-                ],
-                AuroraGlassCard(
-                  margin: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                  padding: const EdgeInsets.all(14),
-                  accentBorderColor: kJioSaavnTeal.withValues(alpha: 0.26),
+                  ),
                   child: Row(
                     children: [
-                      const Icon(
-                        Icons.hub_outlined,
-                        color: kJioSaavnTeal,
-                        size: 22,
+                      Icon(
+                        Icons.info_outline_rounded,
+                        color: theme.colorScheme.error,
+                        size: 20,
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'JioSaavn API Endpoint',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            Text(
-                              JioSaavnService.instance.baseUrl,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+                        child: Text(
+                          jioSaavn.errorMessage!,
+                          style: theme.textTheme.bodySmall,
                         ),
                       ),
-                      TextButton(
-                        onPressed: _showServerConfigSheet,
-                        child: const Text(
-                          'Configure',
-                          style: TextStyle(color: kJioSaavnTeal),
-                        ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: jioSaavn.clearError,
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
+              _buildConnectionCard(theme, jioSaavn),
+              const SizedBox(height: 16),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('Playlists')),
+                  ButtonSegment(value: 1, label: Text('Liked')),
+                ],
+                selected: {_selectedTab},
+                onSelectionChanged: (sel) =>
+                    setState(() => _selectedTab = sel.first),
+              ),
+              const SizedBox(height: 14),
+              if (_selectedTab == 0) _buildPlaylistsTab(theme, jioSaavn),
+              if (_selectedTab == 1) _buildLikedTab(theme, jioSaavn),
+            ],
           ),
-          const Positioned(
-            left: 0,
-            right: 0,
-            bottom: 8,
-            child: MiniPlayer(),
-          ),
-        ],
-      ),
         ),
       ),
     );
   }
-}
 
-class _JioSaavnServerSheet extends StatefulWidget {
-  const _JioSaavnServerSheet();
-
-  @override
-  State<_JioSaavnServerSheet> createState() => _JioSaavnServerSheetState();
-}
-
-class _JioSaavnServerSheetState extends State<_JioSaavnServerSheet> {
-  late final TextEditingController _urlCtrl = TextEditingController(
-    text: JioSaavnService.instance.baseUrl,
-  );
-  bool _testing = false;
-  bool? _reachable;
-
-  @override
-  void dispose() {
-    _urlCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _saveAndClose({String? overrideUrl}) async {
-    await JioSaavnService.instance.setBaseUrl(overrideUrl ?? _urlCtrl.text);
-    if (mounted) Navigator.pop(context, true);
-  }
-
-  Future<void> _testServer() async {
-    final prev = JioSaavnService.instance.baseUrl;
-    setState(() {
-      _testing = true;
-      _reachable = null;
-    });
-    await JioSaavnService.instance.setBaseUrl(_urlCtrl.text);
-    final ok = await JioSaavnService.instance.testConnection();
-    if (!ok) {
-      await JioSaavnService.instance.setBaseUrl(prev);
-    }
-    if (!mounted) return;
-    setState(() {
-      _testing = false;
-      _reachable = ok;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        16,
-        16,
-        16 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
+  Widget _buildConnectionCard(
+    ThemeData theme,
+    DwaniJioSaavnProvider jioSaavn,
+  ) {
+    final profile = jioSaavn.profile;
+    return AuroraGlassCard(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      borderRadius: 16,
+      accentBorderColor:
+          kJioSaavnTeal.withValues(alpha: jioSaavn.isSignedIn ? 0.52 : 0.24),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'JioSaavn API Server',
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Powered by sumitkolhe/jiosaavn-api. Use the public server or point to your own Vercel / Cloudflare Workers / local instance.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: _urlCtrl,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-              labelText: 'Base URL',
-              hintText: JioSaavnService.defaultBaseUrl,
-              border: OutlineInputBorder(),
-            ),
-          ),
-          if (_reachable != null) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Icon(
-                  _reachable! ? Icons.check_circle_rounded : Icons.error_outline,
-                  color: _reachable! ? Colors.greenAccent : DwaniColors.favorite,
-                  size: 18,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  _reachable!
-                      ? 'Connected to JioSaavn API!'
-                      : 'Could not reach this server.',
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 16),
           Row(
             children: [
-              TextButton(
-                onPressed: _testing
-                    ? null
-                    : () => _saveAndClose(
-                          overrideUrl: JioSaavnService.defaultBaseUrl,
+              if (profile != null && profile.avatarUrl.isNotEmpty)
+                ArtworkImage(
+                  url: profile.avatarUrl,
+                  size: 46,
+                  circular: true,
+                )
+              else
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: kJioSaavnTeal.withValues(alpha: 0.16),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.music_note_rounded,
+                    color: kJioSaavnTeal,
+                  ),
+                ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            profile?.displayName ??
+                                (jioSaavn.isSignedIn
+                                    ? 'JioSaavn Connected'
+                                    : 'Connect JioSaavn'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
-                child: const Text('Reset Default'),
+                        if (profile?.isPro == true) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: kJioSaavnTeal.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'PRO',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                color: kJioSaavnTeal,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      jioSaavn.isSignedIn
+                          ? 'Session active • ${jioSaavn.playlists.length} playlists • ${jioSaavn.likedTracks.length} liked'
+                          : 'Sign in with your JioSaavn account to browse & play your playlists and Liked Songs in Dwani',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: jioSaavn.isSignedIn
+                            ? kJioSaavnTeal
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              const Spacer(),
-              OutlinedButton(
-                onPressed: _testing ? null : _testServer,
-                child: _testing
+              if (jioSaavn.isSignedIn)
+                TextButton(
+                  onPressed: jioSaavn.signOut,
+                  child: const Text('Sign Out'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: kJioSaavnTeal),
+                onPressed: jioSaavn.isAuthorizing ? null : _openSignIn,
+                icon: jioSaavn.isAuthorizing
                     ? const SizedBox(
                         width: 16,
                         height: 16,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('Test'),
+                    : const Icon(Icons.login_rounded, size: 18),
+                label: Text(
+                  jioSaavn.isSignedIn
+                      ? 'Switch Account'
+                      : 'Sign In with JioSaavn',
+                ),
               ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: _testing ? null : () => _saveAndClose(),
-                child: const Text('Save'),
+              FilledButton.tonalIcon(
+                onPressed:
+                    jioSaavn.isAuthorizing ? null : _showPasteCookieDialog,
+                icon: const Icon(Icons.key_rounded, size: 18),
+                label: const Text('Paste Cookie'),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaylistsTab(
+    ThemeData theme,
+    DwaniJioSaavnProvider jioSaavn,
+  ) {
+    if (!jioSaavn.isSignedIn) {
+      return const _EmptyJioSaavnCard(
+        icon: Icons.queue_music_rounded,
+        title: 'Sign in to JioSaavn',
+        subtitle:
+            'Sign in with your JioSaavn account to view your personal playlists and play tracks in Dwani.',
+      );
+    }
+    if (jioSaavn.isLoadingLibrary && jioSaavn.playlists.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: CircularProgressIndicator(color: kJioSaavnTeal),
+        ),
+      );
+    }
+    if (jioSaavn.playlists.isEmpty) {
+      return const _EmptyJioSaavnCard(
+        icon: Icons.queue_music_rounded,
+        title: 'No playlists found',
+        subtitle: 'Tap refresh above to sync your JioSaavn playlists.',
+      );
+    }
+    return Column(
+      children: jioSaavn.playlists
+          .map(
+            (pl) => Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: ArtworkImage(
+                  url: pl.imageUrl,
+                  size: 52,
+                  borderRadius: 10,
+                  fallbackIcon: Icons.queue_music_rounded,
+                ),
+                title: Text(
+                  pl.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(
+                  '${pl.trackCount} tracks${pl.ownerName.isNotEmpty ? ' • ${pl.ownerName}' : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Play playlist in Dwani',
+                      icon: _loadingCollectionId == pl.id
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(
+                              Icons.play_circle_fill_rounded,
+                              color: kJioSaavnTeal,
+                            ),
+                      onPressed: _loadingCollectionId != null
+                          ? null
+                          : () => _playPlaylistInDwani(pl),
+                    ),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
+                onTap: () => showJioSaavnPlaylistSheet(context, pl),
+              ),
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  Widget _buildLikedTab(
+    ThemeData theme,
+    DwaniJioSaavnProvider jioSaavn,
+  ) {
+    if (!jioSaavn.isSignedIn) {
+      return const _EmptyJioSaavnCard(
+        icon: Icons.favorite_outline_rounded,
+        title: 'Sign in to JioSaavn',
+        subtitle: 'Sign in to access and play your JioSaavn Liked Songs.',
+      );
+    }
+    if (jioSaavn.isLoadingLibrary && jioSaavn.likedTracks.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: CircularProgressIndicator(color: kJioSaavnTeal),
+        ),
+      );
+    }
+    if (jioSaavn.likedTracks.isEmpty) {
+      return const _EmptyJioSaavnCard(
+        icon: Icons.favorite_outline_rounded,
+        title: 'No liked JioSaavn tracks found',
+        subtitle: 'Tap refresh to reload your saved tracks.',
+      );
+    }
+    final isStartingLiked = _loadingCollectionId == '__liked__';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Liked Songs (${jioSaavn.likedTracks.length})',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Shuffle Liked Songs',
+                onPressed: isStartingLiked
+                    ? null
+                    : () => _playLikedInDwani(shuffle: true),
+                icon: const Icon(Icons.shuffle_rounded),
+              ),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: kJioSaavnTeal),
+                onPressed: isStartingLiked ? null : () => _playLikedInDwani(),
+                icon: isStartingLiked
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.play_arrow_rounded),
+                label: const Text('Play All'),
+              ),
+            ],
+          ),
+        ),
+        for (int i = 0; i < jioSaavn.likedTracks.length; i++)
+          _JioSaavnTrackTile(
+            track: jioSaavn.likedTracks[i],
+            isLoadingDwani: _loadingTrackId == jioSaavn.likedTracks[i].id,
+            onPlayDwani: () => _playLikedInDwani(
+              startIndex: i,
+              loadingKey: jioSaavn.likedTracks[i].id,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _JioSaavnTrackTile extends StatelessWidget {
+  final JioSaavnTrackItem track;
+  final bool isLoadingDwani;
+  final VoidCallback onPlayDwani;
+
+  const _JioSaavnTrackTile({
+    required this.track,
+    required this.isLoadingDwani,
+    required this.onPlayDwani,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      type: MaterialType.transparency,
+      child: ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: ArtworkImage(
+          url: track.imageUrl,
+          size: 48,
+          borderRadius: 8,
+          fallbackIcon: Icons.music_note_rounded,
+        ),
+        title: Text(
+          track.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(
+          [
+            track.artists,
+            if (track.formattedDuration.isNotEmpty) track.formattedDuration,
+          ].where((e) => e.isNotEmpty).join(' • '),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: isLoadingDwani
+            ? const Padding(
+                padding: EdgeInsets.all(10),
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            : IconButton(
+                tooltip: 'Play in Dwani',
+                icon: const Icon(
+                  Icons.play_circle_fill_rounded,
+                  color: kJioSaavnTeal,
+                ),
+                onPressed: onPlayDwani,
+              ),
+        onTap: onPlayDwani,
+      ),
+    );
+  }
+}
+
+class _EmptyJioSaavnCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const _EmptyJioSaavnCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AuroraGlassCard(
+      padding: const EdgeInsets.all(20),
+      borderRadius: 16,
+      child: Column(
+        children: [
+          Icon(icon, size: 34, color: kJioSaavnTeal),
+          const SizedBox(height: 10),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),

@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -151,21 +150,6 @@ Future<void> showSpotifyPlaylistSheet(
                                 label: const Text('Play'),
                               ),
                             ],
-                            if (spotify.isConnected &&
-                                playlist.uri.isNotEmpty) ...[
-                              const SizedBox(width: 6),
-                              IconButton(
-                                tooltip: 'Play in Spotify App',
-                                onPressed: () {
-                                  Navigator.pop(sheetCtx);
-                                  spotify.playSpotifyUri(playlist.uri);
-                                },
-                                icon: const Icon(
-                                  Icons.cast_rounded,
-                                  color: kSpotifyGreen,
-                                ),
-                              ),
-                            ],
                           ],
                         ),
                       ),
@@ -191,11 +175,7 @@ Future<void> showSpotifyPlaylistSheet(
                               final key = t.id.isNotEmpty ? t.id : t.uri;
                               return _SpotifyTrackTile(
                                 track: t,
-                                canUseRemote: spotify.isConnected,
                                 isLoadingDwani: loadingTrackId == key,
-                                onPlaySpotify: t.uri.isEmpty
-                                    ? null
-                                    : () => spotify.playSpotifyUri(t.uri),
                                 onPlayDwani: () => playFromList(
                                   tracks,
                                   startIndex: idx,
@@ -375,11 +355,7 @@ Future<void> showSpotifyLikedSongsSheet(BuildContext context) async {
                           final key = t.id.isNotEmpty ? t.id : t.uri;
                           return _SpotifyTrackTile(
                             track: t,
-                            canUseRemote: spotify.isConnected,
                             isLoadingDwani: loadingTrackId == key,
-                            onPlaySpotify: t.uri.isEmpty
-                                ? null
-                                : () => spotify.playSpotifyUri(t.uri),
                             onPlayDwani: () => playLiked(
                               startIndex: idx,
                               trackKey: key,
@@ -408,8 +384,6 @@ class SpotifyScreen extends StatefulWidget {
 }
 
 class _SpotifyScreenState extends State<SpotifyScreen> {
-  final TextEditingController _clientIdCtrl = TextEditingController();
-  final TextEditingController _redirectCtrl = TextEditingController();
   final TextEditingController _spDcCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
 
@@ -422,60 +396,30 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
   @override
   void initState() {
     super.initState();
-    _selectedTab = widget.initialTab.clamp(0, 3);
+    _selectedTab = widget.initialTab.clamp(0, 2);
     final spotify = context.read<DwaniSpotifyProvider>();
-    _clientIdCtrl.text = spotify.clientId;
-    _redirectCtrl.text = spotify.redirectUri;
     _spDcCtrl.text = spotify.spDcCookie;
-    _showSetup = !spotify.hasClientId;
+    _showSetup = !spotify.isSignedIn;
     if (spotify.isSignedIn && spotify.playlists.isEmpty) {
       spotify.refreshWebLibrary();
     }
-    spotify.refreshEnvironmentStatus();
   }
 
   @override
   void dispose() {
-    _clientIdCtrl.dispose();
-    _redirectCtrl.dispose();
     _spDcCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  String _formatMs(int ms) {
-    if (ms <= 0) return '0:00';
-    final total = ms ~/ 1000;
-    final m = total ~/ 60;
-    final s = total % 60;
-    return '$m:${s.toString().padLeft(2, '0')}';
-  }
-
-  Future<void> _copyText(String label, String value) async {
-    await Clipboard.setData(ClipboardData(text: value));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Copied $label: $value')),
-    );
-  }
-
   Future<void> _saveCredentials(DwaniSpotifyProvider spotify) async {
     FocusScope.of(context).unfocus();
-    await spotify.saveConfig(
-      clientId: _clientIdCtrl.text,
-      redirectUri: _redirectCtrl.text,
-      spDcCookie: _spDcCtrl.text,
-    );
+    await spotify.saveSpDcCookie(_spDcCtrl.text);
     if (!mounted) return;
     _spDcCtrl.text = spotify.spDcCookie;
-    if (spotify.hasClientId) {
-      setState(() => _showSetup = false);
-    }
-    final msg = spotify.hasClientId
-        ? 'Spotify SDK credentials saved'
-        : (spotify.hasSpDcCookie
-            ? 'Spotify sp_dc cookie saved'
-            : 'Spotify credentials cleared');
+    final msg = spotify.hasSpDcCookie
+        ? 'Spotify sp_dc cookie saved'
+        : 'Spotify sp_dc cookie cleared';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg)),
     );
@@ -594,117 +538,10 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
   Future<void> _openPlaylistSheet(SpotifyPlaylistItem playlist) =>
       showSpotifyPlaylistSheet(context, playlist);
 
-  Future<void> _openRemoteChildrenSheet(SpotifyRemoteItem item) async {
-    final spotify = context.read<DwaniSpotifyProvider>();
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheetCtx) {
-        return DraggableScrollableSheet(
-          expand: false,
-          initialChildSize: 0.7,
-          minChildSize: 0.4,
-          maxChildSize: 0.92,
-          builder: (ctx, scrollCtrl) {
-            return FutureBuilder<List<SpotifyRemoteItem>>(
-              future: spotify.loadRemoteChildren(item.uri),
-              builder: (context, snap) {
-                final children = snap.data ?? const [];
-                return Column(
-                  children: [
-                    ListTile(
-                      title: Text(
-                        item.title,
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                      subtitle: item.subtitle.isNotEmpty
-                          ? Text(item.subtitle)
-                          : null,
-                      trailing: item.playable
-                          ? FilledButton.tonalIcon(
-                              onPressed: () {
-                                Navigator.pop(sheetCtx);
-                                spotify.playSpotifyUri(item.uri);
-                              },
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              label: const Text('Play'),
-                            )
-                          : null,
-                    ),
-                    const Divider(height: 1),
-                    if (snap.connectionState == ConnectionState.waiting)
-                      const Expanded(
-                        child: Center(child: CircularProgressIndicator()),
-                      )
-                    else if (children.isEmpty)
-                      const Expanded(
-                        child: Center(child: Text('No items available.')),
-                      )
-                    else
-                      Expanded(
-                        child: ListView.builder(
-                          controller: scrollCtrl,
-                          itemCount: children.length,
-                          itemBuilder: (context, idx) {
-                            final c = children[idx];
-                            return ListTile(
-                              leading: const CircleAvatar(
-                                backgroundColor: Color(0x221DB954),
-                                child: Icon(
-                                  Icons.music_note_rounded,
-                                  color: kSpotifyGreen,
-                                ),
-                              ),
-                              title: Text(
-                                c.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: c.subtitle.isNotEmpty
-                                  ? Text(
-                                      c.subtitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    )
-                                  : null,
-                              trailing: c.playable
-                                  ? IconButton(
-                                      icon: const Icon(
-                                        Icons.play_circle_fill_rounded,
-                                        color: kSpotifyGreen,
-                                      ),
-                                      onPressed: () {
-                                        Navigator.pop(sheetCtx);
-                                        spotify.playSpotifyUri(c.uri);
-                                      },
-                                    )
-                                  : null,
-                              onTap: c.playable
-                                  ? () {
-                                      Navigator.pop(sheetCtx);
-                                      spotify.playSpotifyUri(c.uri);
-                                    }
-                                  : null,
-                            );
-                          },
-                        ),
-                      ),
-                  ],
-                );
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final spotify = context.watch<DwaniSpotifyProvider>();
-    final playerState = spotify.playerState;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -730,24 +567,25 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            const Text('Spotify SDK'),
+            const Text('Spotify'),
           ],
         ),
         actions: [
           AuroraGlassIconButton(
-            tooltip: 'Refresh Spotify status',
+            tooltip: 'Refresh Spotify library',
             icon: Icons.refresh_rounded,
             iconSize: 19,
             onPressed: () async {
-              await spotify.refreshEnvironmentStatus();
-              if (spotify.hasValidToken) {
+              if (spotify.isSignedIn) {
                 await spotify.refreshWebLibrary();
+              } else if (spotify.hasSpDcCookie) {
+                await spotify.authenticateWithSpDc();
               }
             },
           ),
           const SizedBox(width: 8),
           AuroraGlassIconButton(
-            tooltip: 'Spotify Developer Config',
+            tooltip: 'Spotify sp_dc Config',
             icon: _showSetup ? Icons.tune_rounded : Icons.settings_outlined,
             iconSize: 19,
             onPressed: () => setState(() => _showSetup = !_showSetup),
@@ -798,26 +636,21 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
 
           _buildConnectionCard(theme, spotify),
 
-          if (spotify.isConnected && playerState != null)
-            _buildRemotePlayerCard(theme, spotify, playerState),
-
           const SizedBox(height: 16),
           SegmentedButton<int>(
             segments: const [
-              ButtonSegment(value: 0, label: Text('Remote')),
-              ButtonSegment(value: 1, label: Text('Playlists')),
-              ButtonSegment(value: 2, label: Text('Liked')),
-              ButtonSegment(value: 3, label: Text('Search')),
+              ButtonSegment(value: 0, label: Text('Playlists')),
+              ButtonSegment(value: 1, label: Text('Liked')),
+              ButtonSegment(value: 2, label: Text('Search')),
             ],
             selected: {_selectedTab},
             onSelectionChanged: (sel) => setState(() => _selectedTab = sel.first),
           ),
           const SizedBox(height: 14),
 
-          if (_selectedTab == 0) _buildRemoteTab(theme, spotify),
-          if (_selectedTab == 1) _buildPlaylistsTab(theme, spotify),
-          if (_selectedTab == 2) _buildLikedTab(theme, spotify),
-          if (_selectedTab == 3) _buildSearchTab(theme, spotify),
+          if (_selectedTab == 0) _buildPlaylistsTab(theme, spotify),
+          if (_selectedTab == 1) _buildLikedTab(theme, spotify),
+          if (_selectedTab == 2) _buildSearchTab(theme, spotify),
             ],
           ),
         ),
@@ -836,10 +669,10 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
         children: [
           Row(
             children: [
-              const Icon(Icons.key_rounded, color: kSpotifyGreen, size: 20),
+              const Icon(Icons.cookie_rounded, color: kSpotifyGreen, size: 20),
               const SizedBox(width: 8),
               Text(
-                'Spotify Developer Credentials',
+                'Spotify sp_dc Session',
                 style: theme.textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.w800,
                 ),
@@ -848,32 +681,12 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            'Register an app at developer.spotify.com with your Android package, signing SHA-1, and redirect URI below.',
+            'Paste your Spotify web sp_dc cookie to sync your playlists, Liked Songs, and Spotify Canvas animated covers.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _clientIdCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Spotify Client ID',
-              hintText: 'Paste 32-character Client ID',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _redirectCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Redirect URI',
-              hintText: SpotifyService.defaultRedirectUri,
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
-          ),
-          const SizedBox(height: 10),
           TextField(
             controller: _spDcCtrl,
             obscureText: _obscureSpDc,
@@ -914,29 +727,6 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
             ),
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ActionChip(
-                avatar: const Icon(Icons.copy_rounded, size: 15),
-                label: const Text(SpotifyService.defaultRedirectUri),
-                onPressed: () => _copyText(
-                  'Redirect URI',
-                  SpotifyService.defaultRedirectUri,
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.copy_rounded, size: 15),
-                label: const Text(SpotifyService.androidPackageName),
-                onPressed: () => _copyText(
-                  'Android Package',
-                  SpotifyService.androidPackageName,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
           Align(
             alignment: Alignment.centerRight,
             child: FilledButton.icon(
@@ -958,7 +748,7 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
       padding: const EdgeInsets.all(14),
       borderRadius: 16,
       accentBorderColor:
-          kSpotifyGreen.withValues(alpha: spotify.isConnected ? 0.52 : 0.24),
+          kSpotifyGreen.withValues(alpha: spotify.isSignedIn ? 0.52 : 0.24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1001,15 +791,11 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      !spotify.androidSupported
-                          ? 'Spotify App Remote requires Android; Web API & Play in Dwani remain available'
-                          : spotify.isConnected
-                              ? 'App Remote connected${spotify.canPlayOnDemand ? ' • Premium On-Demand' : ' • Remote Control'}'
-                              : spotify.isSpotifyInstalled
-                                  ? 'Spotify app detected on this device'
-                                  : 'Spotify app not installed — install Spotify for App Remote',
+                      spotify.isSignedIn
+                          ? 'Web session active • ${spotify.playlists.length} playlists • ${spotify.savedTracks.length} liked'
+                          : 'Connect via sp_dc cookie to browse & play Spotify tracks in Dwani',
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: spotify.isConnected
+                        color: spotify.isSignedIn
                             ? kSpotifyGreen
                             : theme.colorScheme.onSurfaceVariant,
                       ),
@@ -1055,318 +841,43 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
                 ),
             ],
           ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: kSpotifyGreen),
-                onPressed: spotify.isAuthorizing
-                    ? null
-                    : () => spotify.authorize(),
-                icon: spotify.isAuthorizing
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.login_rounded, size: 18),
-                label: Text(
-                  spotify.isSignedIn
-                      ? 'Refresh Spotify Login'
-                      : 'Sign In with Spotify',
-                ),
-              ),
-              if (spotify.hasSpDcCookie)
-                FilledButton.tonalIcon(
-                  onPressed: spotify.isAuthorizing
-                      ? null
-                      : () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          final ok = await spotify.authenticateWithSpDc();
-                          if (!mounted) return;
-                          if (ok) {
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text('Connected Spotify via sp_dc'),
-                              ),
-                            );
-                          }
-                        },
-                  icon: const Icon(Icons.cookie_rounded, size: 18),
-                  label: Text(
-                    spotify.hasValidSpDcToken
-                        ? 'Refresh sp_dc'
-                        : 'Connect with sp_dc',
-                  ),
-                ),
-              if (spotify.isConnected)
-                OutlinedButton.icon(
-                  onPressed: spotify.disconnectAppRemote,
-                  icon: const Icon(Icons.link_off_rounded, size: 18),
-                  label: const Text('Disconnect Remote'),
-                )
-              else
-                FilledButton.tonalIcon(
-                  onPressed: spotify.isConnecting
-                      ? null
-                      : () => spotify.connectAppRemote(),
-                  icon: spotify.isConnecting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.cast_connected_rounded, size: 18),
-                  label: const Text('Connect App Remote'),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRemotePlayerCard(
-    ThemeData theme,
-    DwaniSpotifyProvider spotify,
-    SpotifyPlayerState state,
-  ) {
-    final maxMs = state.durationMs > 0 ? state.durationMs.toDouble() : 1.0;
-    final posMs = state.positionMs.toDouble().clamp(0.0, maxMs);
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            kSpotifyGreen.withValues(alpha: 0.22),
-            theme.cardColor,
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: kSpotifyGreen.withValues(alpha: 0.4)),
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: spotify.currentArtBytes != null
-                    ? Image.memory(
-                        spotify.currentArtBytes!,
-                        width: 58,
-                        height: 58,
-                        fit: BoxFit.cover,
-                      )
-                    : Container(
-                        width: 58,
-                        height: 58,
-                        color: kSpotifyGreen.withValues(alpha: 0.16),
-                        child: const Icon(
-                          Icons.album_rounded,
-                          color: kSpotifyGreen,
-                          size: 30,
-                        ),
-                      ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      state.trackName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Text(
-                      state.artistName.isNotEmpty
-                          ? state.artistName
-                          : state.albumName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Play in Dwani instead',
-                icon: const Icon(Icons.headphones_rounded),
-                onPressed: state.trackName == 'Not Playing'
-                    ? null
-                    : () => _playInDwani(
-                          SpotifyTrackItem(
-                            id: state.trackUri,
-                            uri: state.trackUri,
-                            title: state.trackName,
-                            artists: state.artistName,
-                            albumName: state.albumName,
-                            durationMs: state.durationMs,
+          if (spotify.hasSpDcCookie) ...[
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: kSpotifyGreen),
+              onPressed: spotify.isAuthorizing
+                  ? null
+                  : () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final ok = await spotify.authenticateWithSpDc();
+                      if (!mounted) return;
+                      if (ok) {
+                        messenger.showSnackBar(
+                          const SnackBar(
+                            content: Text('Connected Spotify via sp_dc'),
                           ),
-                        ),
+                        );
+                      }
+                    },
+              icon: spotify.isAuthorizing
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.cookie_rounded, size: 18),
+              label: Text(
+                spotify.hasValidSpDcToken
+                    ? 'Refresh sp_dc'
+                    : 'Connect with sp_dc',
               ),
-            ],
-          ),
-          Slider(
-            value: posMs,
-            max: maxMs,
-            activeColor: kSpotifyGreen,
-            onChanged: state.durationMs > 0
-                ? (v) => spotify.seekTo(Duration(milliseconds: v.round()))
-                : null,
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  _formatMs(state.positionMs),
-                  style: theme.textTheme.labelSmall,
-                ),
-                Text(
-                  _formatMs(state.durationMs),
-                  style: theme.textTheme.labelSmall,
-                ),
-              ],
             ),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              IconButton(
-                tooltip: 'Shuffle',
-                icon: Icon(
-                  Icons.shuffle_rounded,
-                  color: state.isShuffling
-                      ? kSpotifyGreen
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
-                onPressed: spotify.toggleShuffle,
-              ),
-              IconButton(
-                tooltip: 'Previous',
-                icon: const Icon(Icons.skip_previous_rounded, size: 30),
-                onPressed: spotify.skipPrevious,
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: kSpotifyGreen,
-                  shape: const CircleBorder(),
-                  padding: const EdgeInsets.all(14),
-                ),
-                onPressed: spotify.togglePlayPause,
-                child: Icon(
-                  state.isPaused
-                      ? Icons.play_arrow_rounded
-                      : Icons.pause_rounded,
-                  size: 28,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Next',
-                icon: const Icon(Icons.skip_next_rounded, size: 30),
-                onPressed: spotify.skipNext,
-              ),
-              IconButton(
-                tooltip: 'Repeat (${state.repeatMode})',
-                icon: Icon(
-                  state.repeatMode == 'one'
-                      ? Icons.repeat_one_rounded
-                      : Icons.repeat_rounded,
-                  color: state.repeatMode != 'off'
-                      ? kSpotifyGreen
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
-                onPressed: spotify.toggleRepeat,
-              ),
-            ],
-          ),
+          ],
         ],
       ),
-    );
-  }
-
-  Widget _buildRemoteTab(ThemeData theme, DwaniSpotifyProvider spotify) {
-    if (!spotify.isConnected) {
-      return _EmptySpotifyCard(
-        icon: Icons.cast_rounded,
-        title: 'Spotify App Remote not connected',
-        subtitle:
-            'Save your Spotify Client ID above and tap "Connect App Remote" to browse Spotify recommendations and control the Spotify Android app.',
-      );
-    }
-    if (spotify.recommendedItems.isEmpty) {
-      return _EmptySpotifyCard(
-        icon: Icons.explore_outlined,
-        title: 'No recommended items loaded',
-        subtitle: 'Tap refresh to fetch recommended shelves from Spotify App Remote.',
-      );
-    }
-    return Column(
-      children: spotify.recommendedItems
-          .map(
-            (item) => Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                leading: const CircleAvatar(
-                  backgroundColor: Color(0x221DB954),
-                  child: Icon(Icons.library_music_rounded, color: kSpotifyGreen),
-                ),
-                title: Text(
-                  item.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                subtitle: item.subtitle.isNotEmpty
-                    ? Text(
-                        item.subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      )
-                    : null,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (item.hasChildren)
-                      IconButton(
-                        tooltip: 'Browse items',
-                        icon: const Icon(Icons.chevron_right_rounded),
-                        onPressed: () => _openRemoteChildrenSheet(item),
-                      ),
-                    if (item.playable)
-                      IconButton(
-                        tooltip: 'Play in Spotify',
-                        icon: const Icon(
-                          Icons.play_circle_fill_rounded,
-                          color: kSpotifyGreen,
-                        ),
-                        onPressed: () => spotify.playSpotifyUri(item.uri),
-                      ),
-                  ],
-                ),
-                onTap: item.hasChildren
-                    ? () => _openRemoteChildrenSheet(item)
-                    : (item.playable
-                        ? () => spotify.playSpotifyUri(item.uri)
-                        : null),
-              ),
-            ),
-          )
-          .toList(),
     );
   }
 
@@ -1375,7 +886,7 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
       return const _EmptySpotifyCard(
         icon: Icons.queue_music_rounded,
         title: 'Sign in with Spotify',
-        subtitle: 'Authorize Spotify to view your personal playlists and play tracks in Spotify or Dwani.',
+        subtitle: 'Authorize Spotify or connect via sp_dc to view your personal playlists and play tracks in Dwani.',
       );
     }
     if (spotify.isLoadingLibrary && spotify.playlists.isEmpty) {
@@ -1515,14 +1026,10 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
         for (int i = 0; i < spotify.savedTracks.length; i++)
           _SpotifyTrackTile(
             track: spotify.savedTracks[i],
-            canUseRemote: spotify.isConnected,
             isLoadingDwani: _loadingTrackId ==
                 (spotify.savedTracks[i].id.isNotEmpty
                     ? spotify.savedTracks[i].id
                     : spotify.savedTracks[i].uri),
-            onPlaySpotify: spotify.savedTracks[i].uri.isEmpty
-                ? null
-                : () => spotify.playSpotifyUri(spotify.savedTracks[i].uri),
             onPlayDwani: () {
               final t = spotify.savedTracks[i];
               _playLikedInDwani(
@@ -1568,18 +1075,14 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
                 ? 'Search the Spotify catalog'
                 : 'Sign in with Spotify to search',
             subtitle:
-                'Search tracks and play them via Spotify App Remote or stream directly in Dwani.',
+                'Search tracks from the Spotify catalog and stream them directly in Dwani.',
           )
         else
           ...spotify.searchResults.map(
             (track) => _SpotifyTrackTile(
               track: track,
-              canUseRemote: spotify.isConnected,
               isLoadingDwani:
                   _loadingTrackId == (track.id.isNotEmpty ? track.id : track.uri),
-              onPlaySpotify: track.uri.isEmpty
-                  ? null
-                  : () => spotify.playSpotifyUri(track.uri),
               onPlayDwani: () => _playInDwani(track),
             ),
           ),
@@ -1590,16 +1093,12 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
 
 class _SpotifyTrackTile extends StatelessWidget {
   final SpotifyTrackItem track;
-  final bool canUseRemote;
   final bool isLoadingDwani;
-  final VoidCallback? onPlaySpotify;
   final VoidCallback onPlayDwani;
 
   const _SpotifyTrackTile({
     required this.track,
-    required this.canUseRemote,
     required this.isLoadingDwani,
-    required this.onPlaySpotify,
     required this.onPlayDwani,
   });
 
@@ -1629,20 +1128,8 @@ class _SpotifyTrackTile extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (canUseRemote && onPlaySpotify != null)
-              IconButton(
-                tooltip: 'Play in Spotify',
-                icon: const Icon(
-                  Icons.play_circle_fill_rounded,
-                  color: kSpotifyGreen,
-                ),
-                onPressed: onPlaySpotify,
-              ),
-            if (isLoadingDwani)
-              const Padding(
+        trailing: isLoadingDwani
+            ? const Padding(
                 padding: EdgeInsets.all(10),
                 child: SizedBox(
                   width: 18,
@@ -1650,17 +1137,15 @@ class _SpotifyTrackTile extends StatelessWidget {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               )
-            else
-              IconButton(
+            : IconButton(
                 tooltip: 'Play in Dwani',
-                icon: const Icon(Icons.headphones_rounded),
+                icon: const Icon(
+                  Icons.play_circle_fill_rounded,
+                  color: kSpotifyGreen,
+                ),
                 onPressed: onPlayDwani,
               ),
-          ],
-        ),
-        onTap: (canUseRemote && onPlaySpotify != null)
-            ? onPlaySpotify
-            : onPlayDwani,
+        onTap: onPlayDwani,
       ),
     );
   }

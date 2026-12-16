@@ -2,120 +2,139 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
-import '../models/music_models.dart';
-import 'ytmusic_service.dart';
+class JioSaavnAuthExpiredException implements Exception {
+  final String message;
+  const JioSaavnAuthExpiredException([
+    this.message = 'JioSaavn sign-in required or session expired.',
+  ]);
 
-class JioSaavnHomeFeed {
-  final List<SongItem> songs;
-  final List<HomeCardItem> playlists;
-  final List<HomeCardItem> albums;
+  @override
+  String toString() => message;
+}
 
-  const JioSaavnHomeFeed({
-    this.songs = const [],
-    this.playlists = const [],
-    this.albums = const [],
+class JioSaavnUserProfile {
+  final String uid;
+  final String displayName;
+  final String username;
+  final String email;
+  final String avatarUrl;
+  final bool isPro;
+
+  const JioSaavnUserProfile({
+    this.uid = '',
+    required this.displayName,
+    this.username = '',
+    this.email = '',
+    this.avatarUrl = '',
+    this.isPro = false,
   });
 
-  bool get isEmpty => songs.isEmpty && playlists.isEmpty && albums.isEmpty;
+  Map<String, dynamic> toJson() => {
+        'uid': uid,
+        'displayName': displayName,
+        'username': username,
+        'email': email,
+        'avatarUrl': avatarUrl,
+        'isPro': isPro,
+      };
+
+  factory JioSaavnUserProfile.fromJson(Map<String, dynamic> json) =>
+      JioSaavnUserProfile(
+        uid: json['uid'] as String? ?? '',
+        displayName: json['displayName'] as String? ?? 'JioSaavn User',
+        username: json['username'] as String? ?? '',
+        email: json['email'] as String? ?? '',
+        avatarUrl: json['avatarUrl'] as String? ?? '',
+        isPro: json['isPro'] as bool? ?? false,
+      );
+}
+
+class JioSaavnPlaylistItem {
+  final String id;
+  final String name;
+  final String subtitle;
+  final String imageUrl;
+  final int trackCount;
+  final String ownerName;
+  final List<String> songIds;
+  final String permaUrl;
+
+  const JioSaavnPlaylistItem({
+    required this.id,
+    required this.name,
+    this.subtitle = '',
+    this.imageUrl = '',
+    this.trackCount = 0,
+    this.ownerName = '',
+    this.songIds = const [],
+    this.permaUrl = '',
+  });
+}
+
+class JioSaavnTrackItem {
+  final String id;
+  final String title;
+  final String artists;
+  final String album;
+  final String imageUrl;
+  final int? durationSeconds;
+  final String permaUrl;
+
+  const JioSaavnTrackItem({
+    required this.id,
+    required this.title,
+    required this.artists,
+    this.album = '',
+    this.imageUrl = '',
+    this.durationSeconds,
+    this.permaUrl = '',
+  });
+
+  String get searchQuery =>
+      artists.isNotEmpty ? '$title $artists' : title;
+
+  String get formattedDuration {
+    final secs = durationSeconds;
+    if (secs == null || secs <= 0) return '';
+    final mins = secs ~/ 60;
+    final rem = secs % 60;
+    return '$mins:${rem.toString().padLeft(2, '0')}';
+  }
+}
+
+class JioSaavnLibraryIndex {
+  final List<String> songIds;
+  final List<String> playlistIds;
+
+  const JioSaavnLibraryIndex({
+    this.songIds = const [],
+    this.playlistIds = const [],
+  });
 }
 
 class JioSaavnService {
   JioSaavnService._();
   static final JioSaavnService instance = JioSaavnService._();
 
-  static const String defaultBaseUrl = 'https://saavn.sumit.co';
-  static const String _prefBaseUrl = 'dwani_jiosaavn_base_url';
-
-  static const String songPrefix = 'saavn:';
-  static const String albumPrefix = 'saavn:album:';
-  static const String playlistPrefix = 'saavn:playlist:';
-  static const String artistPrefix = 'saavn:artist:';
-
-  static const List<String> exploreCategories = [
-    'Trending',
-    'Hindi',
-    'Punjabi',
-    'English',
-    'Tamil',
-    'Telugu',
-    '90s',
-    'Lo-fi',
-    'Workout',
-  ];
+  static const String webOrigin = 'https://www.jiosaavn.com';
+  static const String loginUrl = 'https://www.jiosaavn.com/login';
+  static const String _userAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
   final http.Client _client = http.Client();
   @visibleForTesting
   http.Client? debugClient;
-  String _baseUrl = defaultBaseUrl;
 
-  /// Maps raw JioSaavn song ID -> available `(bitrateKbps, url)` pairs.
-  final Map<String, List<({int bitrateKbps, String url})>> _downloadUrlCache =
-      {};
-
-  String get baseUrl => _baseUrl;
-  bool get isUsingCustomServer => _baseUrl != defaultBaseUrl;
-
-  static bool isSaavnSongId(String? id) =>
-      id != null && id.startsWith(songPrefix) && !isSaavnBrowseId(id);
-
-  static bool isSaavnBrowseId(String? browseId) =>
-      browseId != null &&
-      (browseId.startsWith(albumPrefix) ||
-          browseId.startsWith(playlistPrefix) ||
-          browseId.startsWith(artistPrefix));
-
-  static String rawSongId(String id) =>
-      id.startsWith(songPrefix) ? id.substring(songPrefix.length) : id;
-
-  static String makeSongId(String rawId) =>
-      rawId.startsWith(songPrefix) ? rawId : '$songPrefix$rawId';
-
-  static String makeAlbumBrowseId(String rawId) =>
-      rawId.startsWith(albumPrefix) ? rawId : '$albumPrefix$rawId';
-
-  static String makePlaylistBrowseId(String rawId) =>
-      rawId.startsWith(playlistPrefix) ? rawId : '$playlistPrefix$rawId';
-
-  static String makeArtistBrowseId(String rawId) =>
-      rawId.startsWith(artistPrefix) ? rawId : '$artistPrefix$rawId';
-
-  static String normalizeBaseUrl(String? raw) {
-    final trimmed = (raw ?? '').trim();
-    if (trimmed.isEmpty) return defaultBaseUrl;
-    var url = trimmed;
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = 'https://$url';
-    }
-    while (url.endsWith('/')) {
-      url = url.substring(0, url.length - 1);
-    }
-    return url.isEmpty ? defaultBaseUrl : url;
-  }
-
-  Future<void> loadConfig() async {
-    final prefs = await SharedPreferences.getInstance();
-    _baseUrl = normalizeBaseUrl(prefs.getString(_prefBaseUrl));
-  }
-
-  Future<void> setBaseUrl(String? url) async {
-    final normalized = normalizeBaseUrl(url);
-    _baseUrl = normalized;
-    _downloadUrlCache.clear();
-    final prefs = await SharedPreferences.getInstance();
-    if (normalized == defaultBaseUrl) {
-      await prefs.remove(_prefBaseUrl);
-    } else {
-      await prefs.setString(_prefBaseUrl, normalized);
-    }
-  }
+  http.Client get _http => debugClient ?? _client;
 
   static String decodeHtmlEntities(String input) {
     if (input.isEmpty || !input.contains('&')) return input;
     return input
         .replaceAll('&quot;', '"')
         .replaceAll('&#039;', "'")
+        .replaceAll('&#39;', "'")
         .replaceAll('&apos;', "'")
         .replaceAll('&amp;', '&')
         .replaceAll('&lt;', '<')
@@ -123,25 +142,129 @@ class JioSaavnService {
         .replaceAll('&nbsp;', ' ');
   }
 
-  static String bestImageUrl(dynamic images) {
-    if (images is String) return images;
-    if (images is! List || images.isEmpty) return '';
-    String? best500;
-    String? best150;
-    String fallback = '';
-    for (final item in images) {
-      if (item is! Map<String, dynamic>) continue;
-      final url = (item['url'] ?? item['link'] ?? '') as String;
-      if (url.isEmpty) continue;
-      fallback = url;
-      final quality = (item['quality'] ?? '') as String;
-      if (quality.contains('500')) {
-        best500 = url;
-      } else if (quality.contains('150')) {
-        best150 = url;
+  static String upgradeImageUrl(String? rawUrl) {
+    final trimmed = (rawUrl ?? '').trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed
+        .replaceAll('-50x50.jpg', '-500x500.jpg')
+        .replaceAll('-150x150.jpg', '-500x500.jpg')
+        .replaceAll('_50x50.jpg', '_500x500.jpg')
+        .replaceAll('_150x150.jpg', '_500x500.jpg');
+  }
+
+  static String normalizeCookieInput(String raw) {
+    var trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+
+    // 1. JSON cookie export (array of {name, value} or map)
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          final pairs = <String>[];
+          for (final item in decoded) {
+            if (item is Map) {
+              final name = item['name']?.toString().trim() ?? '';
+              final value = item['value']?.toString().trim() ?? '';
+              if (name.isNotEmpty && value.isNotEmpty) {
+                pairs.add('$name=$value');
+              }
+            }
+          }
+          if (pairs.isNotEmpty) return pairs.join('; ');
+        } else if (decoded is Map) {
+          final pairs = <String>[];
+          decoded.forEach((k, v) {
+            final key = k.toString().trim();
+            final val = v?.toString().trim() ?? '';
+            if (key.isNotEmpty && val.isNotEmpty) {
+              pairs.add('$key=$val');
+            }
+          });
+          if (pairs.isNotEmpty) return pairs.join('; ');
+        }
+      } catch (_) {}
+    }
+
+    // 2. cURL command ("Copy as cURL")
+    if (trimmed.toLowerCase().startsWith('curl ') ||
+        trimmed.toLowerCase().contains(' -h ') ||
+        trimmed.toLowerCase().contains(' --header ')) {
+      final headerCookieRegex = RegExp(
+        r"""(?:--header|-H)\s+['"]cookie:\s*([^'"]+)['"]""",
+        caseSensitive: false,
+      );
+      final hMatch = headerCookieRegex.firstMatch(trimmed);
+      if (hMatch != null && (hMatch.group(1)?.trim().isNotEmpty ?? false)) {
+        return hMatch.group(1)!.trim();
+      }
+      final bFlagRegex = RegExp(
+        r"""(?:--cookie|-b)\s+['"]([^'"]+)['"]""",
+        caseSensitive: false,
+      );
+      final bMatch = bFlagRegex.firstMatch(trimmed);
+      if (bMatch != null && (bMatch.group(1)?.trim().isNotEmpty ?? false)) {
+        return bMatch.group(1)!.trim();
       }
     }
-    return best500 ?? best150 ?? fallback;
+
+    // 3. Netscape cookies.txt tab-separated lines
+    final lines = trimmed.split(RegExp(r'\r?\n'));
+    if (lines.length > 1 && lines.any((l) => l.contains('\t'))) {
+      final pairs = <String>[];
+      for (final line in lines) {
+        final t = line.trim();
+        if (t.isEmpty || t.startsWith('#')) continue;
+        final cols = t.split('\t');
+        if (cols.length >= 7) {
+          final name = cols[5].trim();
+          final value = cols[6].trim();
+          if (name.isNotEmpty && value.isNotEmpty) {
+            pairs.add('$name=$value');
+          }
+        }
+      }
+      if (pairs.isNotEmpty) return pairs.join('; ');
+    }
+
+    // 4. Plain Cookie header
+    var out = trimmed.replaceAll(RegExp(r'[\r\n]+'), '; ');
+    if (out.toLowerCase().startsWith('cookie:')) {
+      out = out.substring(7).trim();
+    }
+    if ((out.startsWith('"') && out.endsWith('"')) ||
+        (out.startsWith("'") && out.endsWith("'"))) {
+      out = out.substring(1, out.length - 1).trim();
+    }
+    return out;
+  }
+
+  static Map<String, String> parseCookiePairs(String? cookie) {
+    final map = <String, String>{};
+    if (cookie == null || cookie.trim().isEmpty) return map;
+    for (final part in cookie.split(';')) {
+      final trimmed = part.trim();
+      final idx = trimmed.indexOf('=');
+      if (idx <= 0) continue;
+      final key = trimmed.substring(0, idx).trim();
+      final val = trimmed.substring(idx + 1).trim();
+      if (key.isNotEmpty && val.isNotEmpty) {
+        map[key] = val;
+      }
+    }
+    return map;
+  }
+
+  static bool hasSessionCookie(String? rawCookie) {
+    final normalized = normalizeCookieInput(rawCookie ?? '');
+    final pairs = parseCookiePairs(normalized);
+    if (pairs.isEmpty) return false;
+    return pairs.containsKey('L') ||
+        pairs.containsKey('I') ||
+        pairs.containsKey('user_id') ||
+        pairs.containsKey('uid') ||
+        pairs.containsKey('AT') ||
+        pairs.containsKey('PHPSESSID');
   }
 
   static int? _parseInt(dynamic val) {
@@ -151,604 +274,511 @@ class JioSaavnService {
     return null;
   }
 
-  static List<({int bitrateKbps, String url})> _extractDownloadUrls(
-    dynamic rawList,
-  ) {
-    if (rawList is! List) return const [];
-    final out = <({int bitrateKbps, String url})>[];
-    for (final entry in rawList) {
-      if (entry is! Map<String, dynamic>) continue;
-      final url = (entry['url'] ?? entry['link'] ?? '') as String;
-      if (url.isEmpty) continue;
-      final q = (entry['quality'] ?? '').toString();
-      final match = RegExp(r'(\d+)').firstMatch(q);
-      final kbps = match != null ? int.tryParse(match.group(1)!) ?? 160 : 160;
-      out.add((bitrateKbps: kbps, url: url));
-    }
-    out.sort((a, b) => a.bitrateKbps.compareTo(b.bitrateKbps));
-    return out;
-  }
-
-  ({int bitrateKbps, String url})? _pickQualityUrl(
-    List<({int bitrateKbps, String url})> urls,
-    AudioQualityTier quality,
-  ) {
-    if (urls.isEmpty) return null;
-    switch (quality) {
-      case AudioQualityTier.lossless:
-      case AudioQualityTier.high:
-        return urls.last; // Highest available (typically 320 kbps AAC)
-      case AudioQualityTier.standard:
-        return urls.firstWhere(
-          (u) => u.bitrateKbps >= 160,
-          orElse: () => urls.firstWhere(
-            (u) => u.bitrateKbps >= 96,
-            orElse: () => urls.last,
-          ),
-        );
-    }
-  }
-
-  void invalidateStreamCache(String songId) {
-    _downloadUrlCache.remove(rawSongId(songId));
-  }
-
-  Future<Map<String, dynamic>> _get(
-    String path, {
-    Map<String, String>? queryParameters,
+  Future<dynamic> _apiGet(
+    String call, {
+    Map<String, String>? params,
+    String? cookie,
   }) async {
-    final uri = Uri.parse('$_baseUrl$path').replace(
-      queryParameters: queryParameters,
-    );
-    final resp = await (debugClient ?? _client)
-        .get(
-          uri,
-          headers: const {
-            'Accept': 'application/json',
-            'User-Agent': 'DwaniMusic/1.0',
-          },
-        )
-        .timeout(const Duration(seconds: 12));
-
-    if (resp.statusCode != 200) {
-      throw Exception('JioSaavn API returned ${resp.statusCode}');
+    final queryParams = <String, String>{
+      '__call': call,
+      'api_version': '4',
+      '_format': 'json',
+      '_marker': '0',
+      'ctx': 'web6dot0',
+      ...?params,
+    };
+    final uri = Uri.https('www.jiosaavn.com', '/api.php', queryParams);
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      'User-Agent': _userAgent,
+      'Referer': '$webOrigin/',
+      'Origin': webOrigin,
+    };
+    final cleanCookie = normalizeCookieInput(cookie ?? '');
+    if (cleanCookie.isNotEmpty) {
+      headers['Cookie'] = cleanCookie;
     }
-    final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
-    if (decoded['success'] == false) {
-      throw Exception(
-        decoded['message']?.toString() ?? 'JioSaavn API request failed',
-      );
+
+    final resp = await _http
+        .get(uri, headers: headers)
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw const JioSaavnAuthExpiredException();
+    }
+    if (resp.statusCode != 200) {
+      throw Exception('JioSaavn request failed (HTTP ${resp.statusCode})');
+    }
+
+    final trimmedBody = resp.body.trim();
+    if (trimmedBody.isEmpty) {
+      throw Exception('Empty response from JioSaavn');
+    }
+    final decoded = jsonDecode(trimmedBody);
+    if (decoded is Map<String, dynamic>) {
+      final err = decoded['error'];
+      if (err is Map<String, dynamic>) {
+        final code = (err['code'] ?? '').toString().toUpperCase();
+        final msg = (err['msg'] ?? err['message'] ?? '').toString();
+        if (code == 'LOGIN_REQUIRED' ||
+            msg.toLowerCase().contains('login required')) {
+          throw JioSaavnAuthExpiredException(
+            msg.isNotEmpty ? msg : 'Login required to access JioSaavn.',
+          );
+        }
+        throw Exception(msg.isNotEmpty ? msg : 'JioSaavn error ($code)');
+      }
+      if (decoded['status'] == 'failure') {
+        final msg = (decoded['message'] ?? decoded['msg'] ?? '').toString();
+        if (msg.toLowerCase().contains('login')) {
+          throw JioSaavnAuthExpiredException(msg);
+        }
+      }
     }
     return decoded;
   }
 
-  // ==================== PARSERS ====================
+  // ==================== ACCOUNT & SESSION ====================
 
-  SongItem? parseSongJson(Map<String, dynamic> json) {
-    final id = (json['id'] ?? '').toString().trim();
-    final rawTitle = (json['name'] ?? json['title'] ?? '').toString().trim();
-    if (id.isEmpty || rawTitle.isEmpty) return null;
+  Future<JioSaavnUserProfile> fetchCurrentUser(String cookie) async {
+    final pairs = parseCookiePairs(normalizeCookieInput(cookie));
+    final cookieUid = pairs['user_id'] ?? pairs['uid'] ?? '';
 
-    final title = decodeHtmlEntities(rawTitle);
-    final artists = <ArtistRef>[];
-
-    final artistsObj = json['artists'];
-    if (artistsObj is Map<String, dynamic>) {
-      final primary = artistsObj['primary'] as List<dynamic>? ?? const [];
-      for (final a in primary) {
-        if (a is! Map<String, dynamic>) continue;
-        final name = decodeHtmlEntities((a['name'] ?? '').toString().trim());
-        final aId = (a['id'] ?? '').toString().trim();
-        if (name.isEmpty) continue;
-        artists.add(
-          ArtistRef(
-            name: name,
-            browseId: aId.isNotEmpty ? makeArtistBrowseId(aId) : null,
-          ),
-        );
-      }
-      if (artists.isEmpty) {
-        final featured = artistsObj['featured'] as List<dynamic>? ?? const [];
-        for (final a in featured) {
-          if (a is! Map<String, dynamic>) continue;
-          final name = decodeHtmlEntities((a['name'] ?? '').toString().trim());
-          final aId = (a['id'] ?? '').toString().trim();
-          if (name.isEmpty) continue;
-          artists.add(
-            ArtistRef(
-              name: name,
-              browseId: aId.isNotEmpty ? makeArtistBrowseId(aId) : null,
-            ),
-          );
-        }
-      }
-    }
-
-    if (artists.isEmpty) {
-      final primaryStr = decodeHtmlEntities(
-        (json['primaryArtists'] ?? json['singers'] ?? '').toString().trim(),
-      );
-      if (primaryStr.isNotEmpty) {
-        for (final part in primaryStr.split(',')) {
-          final name = part.trim();
-          if (name.isNotEmpty) artists.add(ArtistRef(name: name));
-        }
-      }
-    }
-
-    AlbumRef? album;
-    final albumRaw = json['album'];
-    if (albumRaw is Map<String, dynamic>) {
-      final albName = decodeHtmlEntities((albumRaw['name'] ?? '').toString().trim());
-      final albId = (albumRaw['id'] ?? '').toString().trim();
-      if (albName.isNotEmpty) {
-        album = AlbumRef(
-          name: albName,
-          browseId: albId.isNotEmpty ? makeAlbumBrowseId(albId) : null,
-        );
-      }
-    } else if (albumRaw is String && albumRaw.trim().isNotEmpty) {
-      album = AlbumRef(name: decodeHtmlEntities(albumRaw.trim()));
-    }
-
-    final durationSec = _parseInt(json['duration']);
-    final thumb = bestImageUrl(json['image']);
-    final explicit = json['explicitContent'] == true;
-    final playCount = _parseInt(json['playCount']);
-
-    final downloads = _extractDownloadUrls(json['downloadUrl']);
-    if (downloads.isNotEmpty) {
-      if (_downloadUrlCache.length > 400) _downloadUrlCache.clear();
-      _downloadUrlCache[id] = downloads;
-    }
-
-    return SongItem(
-      videoId: makeSongId(id),
-      title: title,
-      artists: artists,
-      album: album,
-      durationSeconds: durationSec,
-      thumbnailUrl: thumb,
-      isExplicit: explicit,
-      views: playCount != null ? _formatPlays(playCount) : null,
-    );
-  }
-
-  static String _formatPlays(int plays) {
-    if (plays >= 1000000) {
-      return '${(plays / 1000000).toStringAsFixed(1)}M plays';
-    }
-    if (plays >= 1000) {
-      return '${(plays / 1000).toStringAsFixed(0)}K plays';
-    }
-    return '$plays plays';
-  }
-
-  HomeCardItem? _parseAlbumCard(Map<String, dynamic> json) {
-    final id = (json['id'] ?? '').toString().trim();
-    final title = decodeHtmlEntities((json['name'] ?? json['title'] ?? '').toString().trim());
-    if (id.isEmpty || title.isEmpty) return null;
-
-    var subtitle = '';
-    final artistsObj = json['artists'];
-    if (artistsObj is Map<String, dynamic>) {
-      final primary = artistsObj['primary'] as List<dynamic>? ?? const [];
-      subtitle = primary
-          .whereType<Map<String, dynamic>>()
-          .map((a) => decodeHtmlEntities((a['name'] ?? '').toString().trim()))
-          .where((n) => n.isNotEmpty)
-          .join(', ');
-    }
-    if (subtitle.isEmpty) {
-      subtitle = decodeHtmlEntities(
-        (json['artist'] ?? json['description'] ?? json['year'] ?? '').toString().trim(),
-      );
-    }
-
-    return HomeCardItem(
-      type: HomeCardType.album,
-      title: title,
-      subtitle: subtitle.isNotEmpty ? subtitle : 'JioSaavn Album',
-      thumbnailUrl: bestImageUrl(json['image']),
-      browseId: makeAlbumBrowseId(id),
-    );
-  }
-
-  HomeCardItem? _parsePlaylistCard(Map<String, dynamic> json) {
-    final id = (json['id'] ?? '').toString().trim();
-    final title = decodeHtmlEntities((json['name'] ?? json['title'] ?? '').toString().trim());
-    if (id.isEmpty || title.isEmpty) return null;
-
-    final songCount = _parseInt(json['songCount']);
-    final lang = (json['language'] ?? '').toString().trim();
-    final desc = decodeHtmlEntities((json['description'] ?? '').toString().trim());
-    final subtitleParts = <String>[
-      if (songCount != null && songCount > 0) '$songCount songs',
-      if (lang.isNotEmpty) '${lang[0].toUpperCase()}${lang.substring(1)}',
-      if (songCount == null && desc.isNotEmpty) desc,
-    ];
-
-    return HomeCardItem(
-      type: HomeCardType.playlist,
-      title: title,
-      subtitle: subtitleParts.isNotEmpty ? subtitleParts.join(' • ') : 'JioSaavn Playlist',
-      thumbnailUrl: bestImageUrl(json['image']),
-      browseId: makePlaylistBrowseId(id),
-    );
-  }
-
-  HomeCardItem? _parseArtistCard(Map<String, dynamic> json) {
-    final id = (json['id'] ?? '').toString().trim();
-    final title = decodeHtmlEntities((json['name'] ?? json['title'] ?? '').toString().trim());
-    if (id.isEmpty || title.isEmpty) return null;
-
-    final role = decodeHtmlEntities(
-      (json['role'] ?? json['description'] ?? 'Artist').toString().trim(),
-    );
-
-    return HomeCardItem(
-      type: HomeCardType.artist,
-      title: title,
-      subtitle: role.isNotEmpty ? role : 'Artist',
-      thumbnailUrl: bestImageUrl(json['image']),
-      browseId: makeArtistBrowseId(id),
-    );
-  }
-
-  // ==================== SEARCH ====================
-
-  Future<List<SongItem>> searchSongs(
-    String query, {
-    int page = 0,
-    int limit = 20,
-  }) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
-    final json = await _get(
-      '/api/search/songs',
-      queryParameters: {
-        'query': trimmed,
-        'page': '$page',
-        'limit': '$limit',
-      },
-    );
-    final results = json['data']?['results'] as List<dynamic>? ?? const [];
-    return results
-        .whereType<Map<String, dynamic>>()
-        .map(parseSongJson)
-        .whereType<SongItem>()
-        .toList();
-  }
-
-  Future<List<HomeCardItem>> searchAlbums(
-    String query, {
-    int page = 0,
-    int limit = 15,
-  }) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
-    final json = await _get(
-      '/api/search/albums',
-      queryParameters: {
-        'query': trimmed,
-        'page': '$page',
-        'limit': '$limit',
-      },
-    );
-    final results = json['data']?['results'] as List<dynamic>? ?? const [];
-    return results
-        .whereType<Map<String, dynamic>>()
-        .map(_parseAlbumCard)
-        .whereType<HomeCardItem>()
-        .toList();
-  }
-
-  Future<List<HomeCardItem>> searchPlaylists(
-    String query, {
-    int page = 0,
-    int limit = 15,
-  }) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
-    final json = await _get(
-      '/api/search/playlists',
-      queryParameters: {
-        'query': trimmed,
-        'page': '$page',
-        'limit': '$limit',
-      },
-    );
-    final results = json['data']?['results'] as List<dynamic>? ?? const [];
-    return results
-        .whereType<Map<String, dynamic>>()
-        .map(_parsePlaylistCard)
-        .whereType<HomeCardItem>()
-        .toList();
-  }
-
-  Future<List<HomeCardItem>> searchArtists(
-    String query, {
-    int page = 0,
-    int limit = 15,
-  }) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
-    final json = await _get(
-      '/api/search/artists',
-      queryParameters: {
-        'query': trimmed,
-        'page': '$page',
-        'limit': '$limit',
-      },
-    );
-    final results = json['data']?['results'] as List<dynamic>? ?? const [];
-    return results
-        .whereType<Map<String, dynamic>>()
-        .map(_parseArtistCard)
-        .whereType<HomeCardItem>()
-        .toList();
-  }
-
-  Future<SearchResults> search(
-    String query, {
-    SearchFilter filter = SearchFilter.all,
-  }) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return const SearchResults();
-
-    switch (filter) {
-      case SearchFilter.songs:
-      case SearchFilter.videos:
-        final songs = await searchSongs(trimmed, limit: 25);
-        return SearchResults(songs: songs);
-      case SearchFilter.albums:
-        final albums = await searchAlbums(trimmed, limit: 20);
-        return SearchResults(albums: albums);
-      case SearchFilter.playlists:
-        final playlists = await searchPlaylists(trimmed, limit: 20);
-        return SearchResults(playlists: playlists);
-      case SearchFilter.artists:
-        final artists = await searchArtists(trimmed, limit: 20);
-        return SearchResults(artists: artists);
-      case SearchFilter.all:
-        final results = await Future.wait([
-          searchSongs(trimmed, limit: 15).catchError((_) => <SongItem>[]),
-          searchAlbums(trimmed, limit: 8).catchError((_) => <HomeCardItem>[]),
-          searchPlaylists(trimmed, limit: 8).catchError((_) => <HomeCardItem>[]),
-          searchArtists(trimmed, limit: 6).catchError((_) => <HomeCardItem>[]),
-        ]);
-        return SearchResults(
-          songs: results[0] as List<SongItem>,
-          albums: results[1] as List<HomeCardItem>,
-          playlists: results[2] as List<HomeCardItem>,
-          artists: results[3] as List<HomeCardItem>,
-        );
-    }
-  }
-
-  // ==================== AUDIO STREAM RESOLUTION ====================
-
-  Future<AudioStreamInfo> getAudioStreamInfo(
-    String songId, {
-    AudioQualityTier quality = AudioQualityTier.lossless,
-    bool forceRefresh = false,
-  }) async {
-    final rawId = rawSongId(songId);
-    List<({int bitrateKbps, String url})>? urls =
-        forceRefresh ? null : _downloadUrlCache[rawId];
-
-    if (urls == null || urls.isEmpty) {
-      final json = await _get('/api/songs/$rawId');
-      final data = json['data'];
-      Map<String, dynamic>? songObj;
-      if (data is List && data.isNotEmpty && data.first is Map<String, dynamic>) {
-        songObj = data.first as Map<String, dynamic>;
-      } else if (data is Map<String, dynamic>) {
-        songObj = data;
-      }
-      if (songObj != null) {
-        urls = _extractDownloadUrls(songObj['downloadUrl']);
-        if (urls.isNotEmpty) {
-          _downloadUrlCache[rawId] = urls;
-        }
-      }
-    }
-
-    final picked = urls != null ? _pickQualityUrl(urls, quality) : null;
-    if (picked == null || picked.url.isEmpty) {
-      throw Exception('No JioSaavn audio stream found for $rawId');
-    }
-
-    return AudioStreamInfo(
-      url: picked.url,
-      headers: const {'User-Agent': 'DwaniMusic/1.0'},
-      mimeType: 'audio/mp4',
-      bitrateBps: picked.bitrateKbps * 1000,
-      sampleRateHz: 44100,
-      channels: 2,
-      codec: 'mp4a.40.2',
-      clientTag: 'JIOSAAVN',
-    );
-  }
-
-  // ==================== BROWSE ALBUM / PLAYLIST / ARTIST ====================
-
-  Future<BrowseDetail> getBrowseDetail(String browseId) async {
-    if (browseId.startsWith(albumPrefix)) {
-      final id = browseId.substring(albumPrefix.length);
-      final json = await _get('/api/albums', queryParameters: {'id': id});
-      final data = json['data'] as Map<String, dynamic>? ?? const {};
-      final title = decodeHtmlEntities(
-        (data['name'] ?? data['title'] ?? 'Album').toString(),
-      );
-      final desc = decodeHtmlEntities((data['description'] ?? '').toString());
-      final thumb = bestImageUrl(data['image']);
-      final songsRaw = data['songs'] as List<dynamic>? ?? const [];
-      final tracks = songsRaw
-          .whereType<Map<String, dynamic>>()
-          .map(parseSongJson)
-          .whereType<SongItem>()
-          .toList();
-      final year = (data['year'] ?? '').toString();
-      final subtitle = [
-        if (year.isNotEmpty) year,
-        '${tracks.length} tracks',
-        'JioSaavn',
-      ].join(' • ');
-
-      return BrowseDetail(
-        browseId: browseId,
-        title: title,
-        subtitle: subtitle,
-        description: desc,
-        thumbnailUrl: thumb,
-        isAlbum: true,
-        tracks: tracks,
-      );
-    }
-
-    if (browseId.startsWith(playlistPrefix)) {
-      final id = browseId.substring(playlistPrefix.length);
-      final json = await _get(
-        '/api/playlists',
-        queryParameters: {'id': id, 'limit': '60'},
-      );
-      final data = json['data'] as Map<String, dynamic>? ?? const {};
-      final title = decodeHtmlEntities(
-        (data['name'] ?? data['title'] ?? 'Playlist').toString(),
-      );
-      final desc = decodeHtmlEntities((data['description'] ?? '').toString());
-      final thumb = bestImageUrl(data['image']);
-      final songsRaw = data['songs'] as List<dynamic>? ?? const [];
-      final tracks = songsRaw
-          .whereType<Map<String, dynamic>>()
-          .map(parseSongJson)
-          .whereType<SongItem>()
-          .toList();
-
-      return BrowseDetail(
-        browseId: browseId,
-        title: title,
-        subtitle: '${tracks.length} tracks • JioSaavn',
-        description: desc,
-        thumbnailUrl: thumb,
-        isAlbum: false,
-        tracks: tracks,
-      );
-    }
-
-    throw Exception('Unsupported JioSaavn browseId: $browseId');
-  }
-
-  Future<ArtistDetail> getArtistDetail(String browseId) async {
-    final id = browseId.startsWith(artistPrefix)
-        ? browseId.substring(artistPrefix.length)
-        : browseId;
-    final json = await _get(
-      '/api/artists',
-      queryParameters: {
-        'id': id,
-        'songCount': '20',
-        'albumCount': '12',
-      },
-    );
-    final data = json['data'] as Map<String, dynamic>? ?? const {};
-    final name = decodeHtmlEntities((data['name'] ?? 'Artist').toString());
-    final followerCount = _parseInt(data['followerCount']);
-    final fanCount = _parseInt(data['fanCount']);
-    final followers = followerCount ?? fanCount;
-    final subscribers = followers != null && followers > 0
-        ? '${_formatPlays(followers).replaceAll(' plays', '')} listeners • JioSaavn'
-        : 'JioSaavn Artist';
-
-    final topSongsRaw = data['topSongs'] as List<dynamic>? ?? const [];
-    final topSongs = topSongsRaw
-        .whereType<Map<String, dynamic>>()
-        .map(parseSongJson)
-        .whereType<SongItem>()
-        .toList();
-
-    final topAlbumsRaw = data['topAlbums'] as List<dynamic>? ?? const [];
-    final albums = topAlbumsRaw
-        .whereType<Map<String, dynamic>>()
-        .map(_parseAlbumCard)
-        .whereType<HomeCardItem>()
-        .toList();
-
-    final singlesRaw = data['singles'] as List<dynamic>? ?? const [];
-    final singles = singlesRaw
-        .whereType<Map<String, dynamic>>()
-        .map(_parseAlbumCard)
-        .whereType<HomeCardItem>()
-        .toList();
-
-    return ArtistDetail(
-      browseId: makeArtistBrowseId(id),
-      name: name,
-      description: decodeHtmlEntities((data['dominantType'] ?? '').toString()),
-      subscribers: subscribers,
-      thumbnailUrl: bestImageUrl(data['image']),
-      topSongs: topSongs,
-      albums: albums,
-      singles: singles,
-    );
-  }
-
-  // ==================== EXPLORE & RADIO ====================
-
-  Future<JioSaavnHomeFeed> getExploreFeed({String category = 'Trending'}) async {
-    final cleanCat = category.trim().isEmpty ? 'Trending' : category.trim();
-    final songQuery =
-        cleanCat == 'Trending' ? 'Trending Hindi' : '$cleanCat top songs';
-    final playlistQuery =
-        cleanCat == 'Trending' ? 'Top Hindi' : 'Top $cleanCat';
-    final albumQuery =
-        cleanCat == 'Trending' ? 'New Hindi' : '$cleanCat hits';
-
-    final res = await Future.wait([
-      searchSongs(songQuery, limit: 16).catchError((_) => <SongItem>[]),
-      searchPlaylists(playlistQuery, limit: 12).catchError((_) => <HomeCardItem>[]),
-      searchAlbums(albumQuery, limit: 12).catchError((_) => <HomeCardItem>[]),
-    ]);
-
-    return JioSaavnHomeFeed(
-      songs: res[0] as List<SongItem>,
-      playlists: res[1] as List<HomeCardItem>,
-      albums: res[2] as List<HomeCardItem>,
-    );
-  }
-
-  Future<List<SongItem>> getRelatedTracks(SongItem song) async {
-    final rawId = rawSongId(song.videoId);
     try {
-      final json = await _get(
-        '/api/songs/$rawId/suggestions',
-        queryParameters: {'limit': '12'},
+      final decoded = await _apiGet(
+        'user.getDetails',
+        params: {
+          if (cookieUid.isNotEmpty) 'uid': cookieUid,
+        },
+        cookie: cookie,
       );
-      final data = json['data'] as List<dynamic>? ?? const [];
-      final suggestions = data
-          .whereType<Map<String, dynamic>>()
-          .map(parseSongJson)
-          .whereType<SongItem>()
-          .where((s) => s.videoId != song.videoId)
-          .toList();
-      if (suggestions.isNotEmpty) return suggestions;
+      if (decoded is Map<String, dynamic>) {
+        final payload = decoded['data'] is Map<String, dynamic>
+            ? decoded['data'] as Map<String, dynamic>
+            : decoded;
+        final first = (payload['firstname'] ?? payload['first_name'] ?? '')
+            .toString()
+            .trim();
+        final last = (payload['lastname'] ?? payload['last_name'] ?? '')
+            .toString()
+            .trim();
+        final fullName = [first, last].where((s) => s.isNotEmpty).join(' ');
+        final username = (payload['username'] ?? '').toString().trim();
+        final rawName =
+            (payload['name'] ?? payload['displayName'] ?? '').toString().trim();
+        final displayName = fullName.isNotEmpty
+            ? fullName
+            : (rawName.isNotEmpty
+                ? rawName
+                : (username.isNotEmpty ? username : 'JioSaavn Listener'));
+        final uid = (payload['uid'] ?? cookieUid).toString().trim();
+        final email = (payload['email'] ?? '').toString().trim();
+        final avatar = upgradeImageUrl(
+          (payload['image'] ?? payload['profile_pic'] ?? '').toString(),
+        );
+        final proVal = payload['is_pro'] ?? payload['pro_status'];
+        final isPro = proVal == true ||
+            proVal == 'true' ||
+            proVal == '1' ||
+            proVal == 1 ||
+            proVal?.toString().toLowerCase() == 'active';
+        return JioSaavnUserProfile(
+          uid: uid,
+          displayName: decodeHtmlEntities(displayName),
+          username: username,
+          email: email,
+          avatarUrl: avatar,
+          isPro: isPro,
+        );
+      }
+    } on JioSaavnAuthExpiredException {
+      rethrow;
+    } catch (_) {
+      // Fallback: confirm session via library.getAll below if user.getDetails schema varies
+    }
+
+    await fetchLibraryIndex(cookie);
+    return JioSaavnUserProfile(
+      uid: cookieUid,
+      displayName: 'JioSaavn Listener',
+    );
+  }
+
+  // ==================== LIBRARY (PLAYLISTS & LIKED SONGS) ====================
+
+  Future<JioSaavnLibraryIndex> fetchLibraryIndex(String cookie) async {
+    final decoded = await _apiGet('library.getAll', cookie: cookie);
+    if (decoded is! Map<String, dynamic>) {
+      throw const JioSaavnAuthExpiredException();
+    }
+
+    final songIds = <String>[];
+    final seenSongs = <String>{};
+    final rawSongs = decoded['song'];
+    if (rawSongs is List) {
+      for (final item in rawSongs) {
+        final id = item is Map
+            ? (item['id'] ?? '').toString().trim()
+            : item?.toString().trim() ?? '';
+        if (id.isNotEmpty && seenSongs.add(id)) {
+          songIds.add(id);
+        }
+      }
+    }
+
+    final playlistIds = <String>[];
+    final seenPlaylists = <String>{};
+    final rawPlaylists = decoded['playlist'];
+    if (rawPlaylists is List) {
+      for (final item in rawPlaylists) {
+        final id = item is Map
+            ? (item['id'] ?? item['listid'] ?? '').toString().trim()
+            : item?.toString().trim() ?? '';
+        if (id.isNotEmpty && seenPlaylists.add(id)) {
+          playlistIds.add(id);
+        }
+      }
+    }
+
+    // Also include user-created playlists from playlist.list if available.
+    try {
+      final listResp = await _apiGet(
+        'playlist.list',
+        params: const {
+          'all_playlists': 'true',
+          'contents': '1',
+          'onlypids': 'true',
+        },
+        cookie: cookie,
+      );
+      if (listResp is List) {
+        for (final item in listResp) {
+          final id = item is Map
+              ? (item['id'] ?? item['listid'] ?? '').toString().trim()
+              : item?.toString().trim() ?? '';
+          if (id.isNotEmpty && seenPlaylists.add(id)) {
+            playlistIds.add(id);
+          }
+        }
+      } else if (listResp is Map<String, dynamic>) {
+        final inner = listResp['list'] ?? listResp['playlists'];
+        if (inner is List) {
+          for (final item in inner) {
+            final id = item is Map
+                ? (item['id'] ?? item['listid'] ?? '').toString().trim()
+                : item?.toString().trim() ?? '';
+            if (id.isNotEmpty && seenPlaylists.add(id)) {
+              playlistIds.add(id);
+            }
+          }
+        }
+      }
     } catch (_) {}
 
-    final artistQuery = song.artists.isNotEmpty
-        ? song.artists.first.name
-        : song.title;
-    final fallback = await searchSongs(artistQuery, limit: 12);
-    return fallback.where((s) => s.videoId != song.videoId).toList();
+    return JioSaavnLibraryIndex(
+      songIds: songIds,
+      playlistIds: playlistIds,
+    );
   }
 
-  Future<bool> testConnection() async {
-    try {
-      final songs = await searchSongs('kesariya', limit: 1);
-      return songs.isNotEmpty;
-    } catch (_) {
-      return false;
+  Future<List<JioSaavnPlaylistItem>> fetchUserPlaylists(
+    String cookie, {
+    JioSaavnLibraryIndex? index,
+  }) async {
+    final idx = index ?? await fetchLibraryIndex(cookie);
+    if (idx.playlistIds.isEmpty) return const [];
+
+    final byId = <String, JioSaavnPlaylistItem>{};
+    for (var offset = 0; offset < idx.playlistIds.length; offset += 50) {
+      final batch = idx.playlistIds.skip(offset).take(50).toList();
+      final decoded = await _apiGet(
+        'library.getDetails',
+        params: {
+          'entity_ids': batch.join(','),
+          'entity_type': 'playlist',
+          'n': '50',
+        },
+        cookie: cookie,
+      );
+      for (final raw in _extractEntityMaps(decoded, listKey: 'playlists')) {
+        final item = parsePlaylistJson(raw);
+        if (item != null) {
+          byId[item.id] = item;
+        }
+      }
     }
+
+    // Backfill any missing playlist via playlist.getDetails.
+    for (final pid in idx.playlistIds) {
+      if (byId.containsKey(pid)) continue;
+      try {
+        final detail = await _apiGet(
+          'playlist.getDetails',
+          params: {'listid': pid},
+          cookie: cookie,
+        );
+        if (detail is Map<String, dynamic>) {
+          final item = parsePlaylistJson(detail);
+          if (item != null) {
+            byId[item.id] = item;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final ordered = <JioSaavnPlaylistItem>[];
+    for (final pid in idx.playlistIds) {
+      final item = byId[pid];
+      if (item != null) ordered.add(item);
+    }
+    return ordered;
+  }
+
+  Future<List<JioSaavnTrackItem>> fetchLikedSongs(
+    String cookie, {
+    JioSaavnLibraryIndex? index,
+  }) async {
+    final idx = index ?? await fetchLibraryIndex(cookie);
+    if (idx.songIds.isEmpty) return const [];
+    return _fetchSongsByIds(idx.songIds, cookie: cookie);
+  }
+
+  Future<List<JioSaavnTrackItem>> fetchPlaylistTracks(
+    String playlistId, {
+    List<String> fallbackSongIds = const [],
+    String? cookie,
+  }) async {
+    final cleanId = playlistId.trim();
+    if (cleanId.isEmpty) return const [];
+
+    final decoded = await _apiGet(
+      'playlist.getDetails',
+      params: {'listid': cleanId},
+      cookie: cookie,
+    );
+
+    if (decoded is Map<String, dynamic>) {
+      final rawList = decoded['list'];
+      if (rawList is List && rawList.isNotEmpty) {
+        final parsed = rawList
+            .whereType<Map<String, dynamic>>()
+            .map(parseTrackJson)
+            .whereType<JioSaavnTrackItem>()
+            .toList();
+        if (parsed.isNotEmpty) return parsed;
+      }
+
+      final moreInfo = decoded['more_info'] as Map<String, dynamic>?;
+      final contentsRaw =
+          (moreInfo?['contents'] ?? decoded['contents'] ?? '').toString().trim();
+      if (contentsRaw.isNotEmpty) {
+        final ids = contentsRaw
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        if (ids.isNotEmpty) {
+          return _fetchSongsByIds(ids, cookie: cookie);
+        }
+      }
+    }
+
+    if (fallbackSongIds.isNotEmpty) {
+      return _fetchSongsByIds(fallbackSongIds, cookie: cookie);
+    }
+    return const [];
+  }
+
+  Future<List<JioSaavnTrackItem>> _fetchSongsByIds(
+    List<String> ids, {
+    String? cookie,
+  }) async {
+    if (ids.isEmpty) return const [];
+    final byId = <String, JioSaavnTrackItem>{};
+
+    for (var offset = 0; offset < ids.length; offset += 50) {
+      final batch = ids.skip(offset).take(50).toList();
+      final decoded = await _apiGet(
+        'library.getDetails',
+        params: {
+          'entity_ids': batch.join(','),
+          'entity_type': 'song',
+          'n': '50',
+        },
+        cookie: cookie,
+      );
+      for (final raw in _extractEntityMaps(decoded, listKey: 'songs')) {
+        final track = parseTrackJson(raw);
+        if (track != null) {
+          byId[track.id] = track;
+        }
+      }
+    }
+
+    final ordered = <JioSaavnTrackItem>[];
+    for (final id in ids) {
+      final track = byId[id];
+      if (track != null) ordered.add(track);
+    }
+    // In case API returned tracks whose IDs differ or weren't matched sequentially
+    if (ordered.isEmpty && byId.isNotEmpty) {
+      return byId.values.toList();
+    }
+    return ordered;
+  }
+
+  static List<Map<String, dynamic>> _extractEntityMaps(
+    dynamic decoded, {
+    required String listKey,
+  }) {
+    if (decoded is List) {
+      return decoded.whereType<Map<String, dynamic>>().toList();
+    }
+    if (decoded is Map<String, dynamic>) {
+      final nestedList = decoded[listKey];
+      if (nestedList is List) {
+        return nestedList.whereType<Map<String, dynamic>>().toList();
+      }
+      final out = <Map<String, dynamic>>[];
+      decoded.forEach((key, value) {
+        if (key == 'modules') return;
+        if (value is Map<String, dynamic>) {
+          out.add(value);
+        } else if (value is List) {
+          out.addAll(value.whereType<Map<String, dynamic>>());
+        }
+      });
+      return out;
+    }
+    return const [];
+  }
+
+  // ==================== JSON PARSERS ====================
+
+  static JioSaavnPlaylistItem? parsePlaylistJson(Map<String, dynamic> json) {
+    final id = (json['id'] ?? json['listid'] ?? '').toString().trim();
+    final rawName =
+        (json['title'] ?? json['listname'] ?? json['name'] ?? '').toString().trim();
+    if (id.isEmpty || rawName.isEmpty) return null;
+
+    final moreInfo = json['more_info'] as Map<String, dynamic>?;
+    final contentsStr =
+        (moreInfo?['contents'] ?? json['contents'] ?? '').toString().trim();
+    final songIds = contentsStr.isEmpty
+        ? const <String>[]
+        : contentsStr
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+
+    final rawList = json['list'];
+    final listCount = _parseInt(
+          moreInfo?['song_count'] ?? json['list_count'] ?? json['song_count'],
+        ) ??
+        (rawList is List ? rawList.length : songIds.length);
+
+    final owner = decodeHtmlEntities(
+      (moreInfo?['username'] ??
+              moreInfo?['firstname'] ??
+              json['username'] ??
+              '')
+          .toString()
+          .trim(),
+    );
+    final subtitle = decodeHtmlEntities(
+      (json['subtitle'] ?? json['header_desc'] ?? '').toString().trim(),
+    );
+
+    return JioSaavnPlaylistItem(
+      id: id,
+      name: decodeHtmlEntities(rawName),
+      subtitle: subtitle,
+      imageUrl: upgradeImageUrl((json['image'] ?? '').toString()),
+      trackCount: listCount,
+      ownerName: owner,
+      songIds: songIds,
+      permaUrl: (json['perma_url'] ?? '').toString().trim(),
+    );
+  }
+
+  static JioSaavnTrackItem? parseTrackJson(Map<String, dynamic> json) {
+    final id = (json['id'] ?? '').toString().trim();
+    final rawTitle =
+        (json['title'] ?? json['song'] ?? json['name'] ?? '').toString().trim();
+    if (id.isEmpty || rawTitle.isEmpty) return null;
+
+    final moreInfo = json['more_info'] as Map<String, dynamic>?;
+    final artistNames = <String>[];
+    final seenArtists = <String>{};
+
+    void addArtistName(String raw) {
+      final cleaned = decodeHtmlEntities(raw).trim();
+      if (cleaned.isNotEmpty && seenArtists.add(cleaned.toLowerCase())) {
+        artistNames.add(cleaned);
+      }
+    }
+
+    final artistMap = moreInfo?['artistMap'] as Map<String, dynamic>?;
+    if (artistMap != null) {
+      for (final groupKey in const ['primary_artists', 'artists', 'featured_artists']) {
+        final group = artistMap[groupKey];
+        if (group is List) {
+          for (final a in group) {
+            if (a is Map<String, dynamic>) {
+              addArtistName((a['name'] ?? '').toString());
+            }
+          }
+        }
+        if (artistNames.isNotEmpty) break;
+      }
+    }
+
+    if (artistNames.isEmpty) {
+      final singersRaw =
+          (moreInfo?['singers'] ?? json['primary_artists'] ?? json['singers'] ?? '')
+              .toString()
+              .trim();
+      if (singersRaw.isNotEmpty) {
+        for (final part in singersRaw.split(',')) {
+          addArtistName(part);
+        }
+      }
+    }
+
+    if (artistNames.isEmpty) {
+      final musicRaw = (moreInfo?['music'] ?? json['music'] ?? '').toString().trim();
+      if (musicRaw.isNotEmpty) {
+        for (final part in musicRaw.split(',')) {
+          addArtistName(part);
+        }
+      }
+    }
+
+    if (artistNames.isEmpty) {
+      final subtitle = (json['subtitle'] ?? '').toString().trim();
+      if (subtitle.isNotEmpty) {
+        final head = subtitle.split(' - ').first;
+        for (final part in head.split(',')) {
+          addArtistName(part);
+        }
+      }
+    }
+
+    final albumName = decodeHtmlEntities(
+      (moreInfo?['album'] ?? json['album'] ?? '').toString().trim(),
+    );
+    final duration = _parseInt(moreInfo?['duration'] ?? json['duration']);
+
+    return JioSaavnTrackItem(
+      id: id,
+      title: decodeHtmlEntities(rawTitle),
+      artists: artistNames.join(', '),
+      album: albumName,
+      imageUrl: upgradeImageUrl((json['image'] ?? '').toString()),
+      durationSeconds: duration,
+      permaUrl: (json['perma_url'] ?? '').toString().trim(),
+    );
   }
 
   void dispose() {
