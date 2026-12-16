@@ -34,6 +34,45 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Gradle Maven Central mirror
+        shell: bash
+        run: |
+          GRADLE_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "${GRADLE_DIR}/init.d"
+          cat <<'EOF' > "${GRADLE_DIR}/init.d/maven-mirror.gradle"
+          gradle.settingsEvaluated { settings ->
+            settings.pluginManagement.repositories.all { repo ->
+              if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                def u = repo.url?.toString() ?: ""
+                if (u.contains("repo.maven.apache.org/maven2") || u.contains("repo1.maven.org/maven2")) {
+                  repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+                }
+              }
+            }
+          }
+          gradle.allprojects { project ->
+            project.buildscript.repositories.all { repo ->
+              if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                def u = repo.url?.toString() ?: ""
+                if (u.contains("repo.maven.apache.org/maven2") || u.contains("repo1.maven.org/maven2")) {
+                  repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+                }
+              }
+            }
+            project.repositories.all { repo ->
+              if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                def u = repo.url?.toString() ?: ""
+                if (u.contains("repo.maven.apache.org/maven2") || u.contains("repo1.maven.org/maven2")) {
+                  repo.url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+                }
+              }
+            }
+          }
+          EOF
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -41,7 +80,14 @@ jobs:
         run: flutter test
 
       - name: Build split-per-ABI release APKs
-        run: flutter build apk --release --split-per-abi
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release --split-per-abi && exit 0
+            echo "Split APK build attempt ${attempt} failed; retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Build universal release APK
         run: flutter build apk --release
