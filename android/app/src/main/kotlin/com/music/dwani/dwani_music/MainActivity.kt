@@ -24,6 +24,7 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.security.MessageDigest
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
@@ -607,32 +608,76 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
-    private fun getPackageInfoCompat(): PackageInfo? {
+    private fun getPackageInfoCompat(flags: Int = 0): PackageInfo? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 packageManager.getPackageInfo(
                     packageName,
-                    PackageManager.PackageInfoFlags.of(0),
+                    PackageManager.PackageInfoFlags.of(flags.toLong()),
                 )
             } else {
                 @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(packageName, 0)
+                packageManager.getPackageInfo(packageName, flags)
             }
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun buildAppVersionMap(): Map<String, Any?> {
-        val info = getPackageInfoCompat()
-        val versionCode = if (info == null) {
-            1L
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+    private fun getArchivePackageInfoCompat(filePath: String, flags: Int): PackageInfo? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageArchiveInfo(
+                    filePath,
+                    PackageManager.PackageInfoFlags.of(flags.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageArchiveInfo(filePath, flags)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun extractVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             info.longVersionCode
         } else {
             @Suppress("DEPRECATION")
             info.versionCode.toLong()
         }
+    }
+
+    private fun extractCertSha256Set(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo != null) {
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory ?: signingInfo.apkContentsSigners
+                }
+            } else {
+                null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        val result = HashSet<String>(signatures.size)
+        for (sig in signatures) {
+            val bytes = md.digest(sig.toByteArray())
+            result.add(bytes.joinToString("") { "%02x".format(it) })
+        }
+        return result
+    }
+
+    private fun buildAppVersionMap(): Map<String, Any?> {
+        val info = getPackageInfoCompat()
+        val versionCode = info?.let { extractVersionCode(it) } ?: 1L
         return mapOf(
             "versionName" to (info?.versionName ?: "1.0.0"),
             "versionCode" to versionCode.toInt(),
@@ -673,6 +718,55 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         if (!file.exists() || !file.isFile || file.length() <= 0L) {
             return mapOf("started" to false, "needsPermission" to false, "error" to "APK file not found")
         }
+
+        val signingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val archiveInfo = getArchivePackageInfoCompat(file.absolutePath, signingFlags)
+            ?: return mapOf(
+                "started" to false,
+                "needsPermission" to false,
+                "error" to "Downloaded APK appears corrupted or unreadable. Please download again.",
+            )
+
+        if (archiveInfo.packageName != packageName) {
+            return mapOf(
+                "started" to false,
+                "needsPermission" to false,
+                "error" to "APK package (${archiveInfo.packageName}) does not match installed app ($packageName).",
+            )
+        }
+
+        val installedInfo = getPackageInfoCompat(signingFlags)
+        if (installedInfo != null) {
+            val installedCode = extractVersionCode(installedInfo)
+            val archiveCode = extractVersionCode(archiveInfo)
+            if (archiveCode < installedCode) {
+                return mapOf(
+                    "started" to false,
+                    "needsPermission" to false,
+                    "error" to "Downloaded APK build ($archiveCode) is older than the installed build ($installedCode).",
+                )
+            }
+
+            val installedCerts = extractCertSha256Set(installedInfo)
+            val archiveCerts = extractCertSha256Set(archiveInfo)
+            if (installedCerts.isNotEmpty() &&
+                archiveCerts.isNotEmpty() &&
+                installedCerts.intersect(archiveCerts).isEmpty()
+            ) {
+                return mapOf(
+                    "started" to false,
+                    "needsPermission" to false,
+                    "incompatibleSignature" to true,
+                    "error" to "This update was signed with a different certificate than the Dwani build currently installed on your phone (e.g., an older unsigned/debug build). Uninstall the current Dwani app once, then install the new APK from the release page — all future updates will install automatically.",
+                )
+            }
+        }
+
         if (!canInstallUnknownPackages()) {
             return mapOf("started" to false, "needsPermission" to true)
         }

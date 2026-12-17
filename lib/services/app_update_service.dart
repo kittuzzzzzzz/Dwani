@@ -36,8 +36,8 @@ class AppVersionInfo {
   final List<String> supportedAbis;
 
   const AppVersionInfo({
-    this.versionName = '1.0.2',
-    this.buildNumber = 3,
+    this.versionName = '1.0.3',
+    this.buildNumber = 4,
     this.packageName = 'com.music.dwani.dwani_music',
     this.supportedAbis = const [],
   });
@@ -256,6 +256,7 @@ class AppUpdateService extends ChangeNotifier {
   int _downloadedBytes = 0;
   int _totalBytes = 0;
   String? _errorMessage;
+  bool _incompatibleSignature = false;
   bool _cancelRequested = false;
   bool _configLoaded = false;
   bool _bannerDismissed = false;
@@ -283,6 +284,7 @@ class AppUpdateService extends ChangeNotifier {
   int get downloadedBytes => _downloadedBytes;
   int get totalBytes => _totalBytes;
   String? get errorMessage => _errorMessage;
+  bool get incompatibleSignature => _incompatibleSignature;
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     if (call.method == 'openUpdateSheet') {
@@ -426,8 +428,8 @@ class AppUpdateService extends ChangeNotifier {
           _currentVersion = AppVersionInfo(
             versionName: (raw['versionName'] as String?)?.trim().isNotEmpty == true
                 ? (raw['versionName'] as String).trim()
-                : '1.0.2',
-            buildNumber: (raw['versionCode'] as num?)?.toInt() ?? 3,
+                : '1.0.3',
+            buildNumber: (raw['versionCode'] as num?)?.toInt() ?? 4,
             packageName: (raw['packageName'] as String?) ??
                 'com.music.dwani.dwani_music',
             supportedAbis: abis,
@@ -453,6 +455,7 @@ class AppUpdateService extends ChangeNotifier {
       _availableRelease = null;
       _downloadedFilePath = null;
       _errorMessage = null;
+      _incompatibleSignature = false;
       _status = AppUpdateStatus.idle;
       notifyListeners();
       return true;
@@ -470,6 +473,7 @@ class AppUpdateService extends ChangeNotifier {
     _availableRelease = null;
     _downloadedFilePath = null;
     _errorMessage = null;
+    _incompatibleSignature = false;
     _status = AppUpdateStatus.idle;
     notifyListeners();
     return true;
@@ -640,6 +644,7 @@ class AppUpdateService extends ChangeNotifier {
 
     _status = AppUpdateStatus.checking;
     _errorMessage = null;
+    _incompatibleSignature = false;
     notifyListeners();
 
     try {
@@ -775,6 +780,7 @@ class AppUpdateService extends ChangeNotifier {
     _downloadedBytes = 0;
     _totalBytes = release.assetSizeBytes ?? 0;
     _errorMessage = null;
+    _incompatibleSignature = false;
     notifyListeners();
 
     IOSink? sink;
@@ -965,6 +971,7 @@ class AppUpdateService extends ChangeNotifier {
 
     if (!kIsWeb && _platform == TargetPlatform.android) {
       _status = AppUpdateStatus.installing;
+      _incompatibleSignature = false;
       notifyListeners();
       try {
         final res = await _channel.invokeMapMethod<String, dynamic>(
@@ -973,6 +980,8 @@ class AppUpdateService extends ChangeNotifier {
         );
         final started = res?['started'] as bool? ?? false;
         final needsPermission = res?['needsPermission'] as bool? ?? false;
+        final incompatibleSig =
+            res?['incompatibleSignature'] as bool? ?? false;
         final error = res?['error'] as String?;
 
         if (needsPermission) {
@@ -986,11 +995,13 @@ class AppUpdateService extends ChangeNotifier {
           return true;
         }
         _status = AppUpdateStatus.error;
+        _incompatibleSignature = incompatibleSig;
         _errorMessage = error ?? 'Could not launch Android package installer.';
         notifyListeners();
         return false;
       } catch (e) {
         _status = AppUpdateStatus.error;
+        _incompatibleSignature = false;
         _errorMessage = _friendlyError(e);
         notifyListeners();
         return false;
@@ -1329,6 +1340,7 @@ class AppUpdateService extends ChangeNotifier {
     _downloadedBytes = 0;
     _totalBytes = 0;
     _errorMessage = null;
+    _incompatibleSignature = false;
     _cancelRequested = false;
     _configLoaded = false;
     notifyListeners();

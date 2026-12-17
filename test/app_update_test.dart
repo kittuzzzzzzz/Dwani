@@ -254,4 +254,62 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Configure an Update Source'), findsOneWidget);
   });
+
+  test('AppUpdateService surfaces incompatibleSignature when installer rejects key mismatch',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final tempDir = await Directory.systemTemp.createTemp('dwani_upd_sig_');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+
+    final updater = AppUpdateService.instance;
+    updater.debugResetState();
+    updater.debugPlatformOverride = TargetPlatform.android;
+    updater.debugCacheDirectoryProvider = () async => tempDir;
+    updater.debugCurrentVersion =
+        const AppVersionInfo(versionName: '1.0.1', buildNumber: 2);
+
+    final apkBytes = <int>[0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4];
+    updater.debugClient = MockClient((request) async {
+      if (request.url.toString().endsWith('version.json')) {
+        return http.Response(
+          jsonEncode({
+            'version': '1.0.2',
+            'apkUrl': 'https://updates.dwani.app/dwani-1.0.2.apk',
+          }),
+          200,
+        );
+      }
+      return http.Response.bytes(apkBytes, 200);
+    });
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(updaterChannel, (call) async {
+      switch (call.method) {
+        case 'canRequestPackageInstalls':
+          return true;
+        case 'installApk':
+          return <String, Object?>{
+            'started': false,
+            'needsPermission': false,
+            'incompatibleSignature': true,
+            'error': 'Signing key mismatch',
+          };
+        default:
+          return null;
+      }
+    });
+
+    await updater.loadConfig();
+    await updater.setSourceUrl('https://updates.dwani.app/version.json');
+    await updater.checkForUpdates(manual: true);
+    expect(await updater.downloadUpdate(), isTrue);
+
+    final installed = await updater.installDownloadedUpdate();
+    expect(installed, isFalse);
+    expect(updater.status, AppUpdateStatus.error);
+    expect(updater.incompatibleSignature, isTrue);
+    expect(updater.errorMessage, contains('Signing key mismatch'));
+  });
 }

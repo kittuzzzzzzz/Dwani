@@ -1,8 +1,48 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+fun resolveReleaseKeystoreFile(): File? {
+    val envPath = System.getenv("DWANI_KEYSTORE_PATH")?.trim()
+    if (!envPath.isNullOrEmpty()) {
+        val f = file(envPath)
+        if (f.exists()) return f
+    }
+    val propPath = keystoreProperties.getProperty("storeFile")?.trim()
+    if (!propPath.isNullOrEmpty()) {
+        val appRelative = file(propPath)
+        if (appRelative.exists()) return appRelative
+        val rootRelative = rootProject.file(propPath)
+        if (rootRelative.exists()) return rootRelative
+    }
+    return null
+}
+
+val releaseKeystoreFile = resolveReleaseKeystoreFile()
+val releaseStorePassword =
+    System.getenv("DWANI_KEYSTORE_PASSWORD")?.trim()
+        ?: keystoreProperties.getProperty("storePassword")?.trim()
+val releaseKeyAlias =
+    System.getenv("DWANI_KEY_ALIAS")?.trim()
+        ?: keystoreProperties.getProperty("keyAlias")?.trim()
+val releaseKeyPassword =
+    System.getenv("DWANI_KEY_PASSWORD")?.trim()
+        ?: keystoreProperties.getProperty("keyPassword")?.trim()
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
 
 android {
     namespace = "com.music.dwani.dwani_music"
@@ -29,11 +69,25 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                // Fallback for local contributors without key.properties.
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

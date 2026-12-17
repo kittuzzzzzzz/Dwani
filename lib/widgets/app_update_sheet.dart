@@ -387,6 +387,7 @@ class AppUpdateSheet extends StatelessWidget {
     }
 
     if (updater.status == AppUpdateStatus.error) {
+      final isSigMismatch = updater.incompatibleSignature;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -398,9 +399,16 @@ class AppUpdateSheet extends StatelessWidget {
                 size: 20,
               ),
               const SizedBox(width: 8),
-              const Text(
-                'Update Check Failed',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+              Expanded(
+                child: Text(
+                  isSigMismatch
+                      ? 'Cannot Install Over Current Build'
+                      : 'Update Check Failed',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               ),
             ],
           ),
@@ -408,28 +416,50 @@ class AppUpdateSheet extends StatelessWidget {
           Text(
             updater.errorMessage ?? 'Unable to check for updates right now.',
             style: theme.textTheme.bodySmall?.copyWith(
+              height: 1.4,
               color: isDark
-                  ? Colors.white.withValues(alpha: 0.75)
+                  ? Colors.white.withValues(alpha: 0.78)
                   : theme.colorScheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: glass.accentPrimary,
-                    foregroundColor: Colors.black,
-                  ),
-                  onPressed: () => updater.checkForUpdates(manual: true),
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text(
-                    'Retry',
-                    style: TextStyle(fontWeight: FontWeight.w700),
+              if (isSigMismatch && updater.availableRelease != null) ...[
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: glass.accentPrimary,
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: () => updater.openReleasePage(),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                    label: const Text(
+                      'Open Release Page',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ),
-              ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () => updater.checkForUpdates(manual: true),
+                  child: const Text('Recheck'),
+                ),
+              ] else
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: glass.accentPrimary,
+                      foregroundColor: Colors.black,
+                    ),
+                    onPressed: () => updater.checkForUpdates(manual: true),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text(
+                      'Retry',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
             ],
           ),
         ],
