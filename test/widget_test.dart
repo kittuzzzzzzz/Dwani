@@ -4489,6 +4489,126 @@ void main() {
   );
 
   test(
+    'YtMusicService prefers audio-only HLS and skips WebM/Opus on iOS',
+    () async {
+      final mockClient = MockClient((request) async {
+        final url = request.url.toString();
+        if (url.contains('/youtubei/v1/visitor_id')) {
+          return http.Response(
+            jsonEncode({
+              'responseContext': {'visitorData': 'CgIosVisitorData123'},
+            }),
+            200,
+          );
+        }
+        if (url.contains('/youtubei/v1/player')) {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final videoId = body['videoId'] as String?;
+          final clientName = body['context']['client']['clientName'] as String?;
+          if (videoId == 'vid_ios_hls' && clientName == 'VISIONOS') {
+            return http.Response(
+              jsonEncode({
+                'playabilityStatus': {'status': 'OK'},
+                'streamingData': {
+                  'hlsManifestUrl': 'https://cdn.example.com/ios_master.m3u8',
+                  'adaptiveFormats': [
+                    {
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 130716,
+                      'audioQuality': 'AUDIO_QUALITY_MEDIUM',
+                      'url': 'https://cdn.example.com/vision-dash.m4a',
+                    },
+                  ],
+                },
+              }),
+              200,
+            );
+          }
+          if (videoId == 'vid_ios_no_hls' && clientName == 'VISIONOS') {
+            return http.Response(
+              jsonEncode({
+                'playabilityStatus': {'status': 'OK'},
+                'streamingData': {
+                  'adaptiveFormats': [
+                    {
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 152996,
+                      'audioQuality': 'AUDIO_QUALITY_MEDIUM',
+                      'audioSampleRate': '48000',
+                      'url': 'https://cdn.example.com/opus.webm',
+                    },
+                    {
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 130716,
+                      'audioQuality': 'AUDIO_QUALITY_MEDIUM',
+                      'audioSampleRate': '44100',
+                      'url': 'https://cdn.example.com/aac.m4a',
+                    },
+                  ],
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }
+        if (url == 'https://cdn.example.com/ios_master.m3u8') {
+          return http.Response(
+            '#EXTM3U\n'
+            '#EXT-X-MEDIA:URI="https://cdn.example.com/ios_233.m3u8",TYPE=AUDIO,GROUP-ID="233",DEFAULT=YES\n'
+            '#EXT-X-MEDIA:URI="https://cdn.example.com/ios_234.m3u8",TYPE=AUDIO,GROUP-ID="234",DEFAULT=YES\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="234"\n'
+            'https://cdn.example.com/video_360.m3u8\n',
+            200,
+          );
+        }
+        if (url == 'https://cdn.example.com/ios_234.m3u8' ||
+            url == 'https://cdn.example.com/ios_233.m3u8') {
+          return http.Response(
+            '#EXTM3U\n#EXTINF:5.0,\nhttps://cdn.example.com/seg0.ts\n',
+            200,
+          );
+        }
+        if (url == 'https://cdn.example.com/aac.m4a') {
+          return http.Response.bytes(List<int>.filled(32, 7), 200);
+        }
+        if (url == 'https://cdn.example.com/opus.webm') {
+          return http.Response.bytes(List<int>.filled(32, 5), 200);
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final ytm = YtMusicService.forTesting(client: mockClient);
+      ytm.debugPlatformOverride = TargetPlatform.iOS;
+      addTearDown(ytm.dispose);
+
+      // Prefers audio-only HLS (itag 234) over direct fragmented MP4 on iOS.
+      final hlsInfo = await ytm.getAudioStreamInfo('vid_ios_hls');
+      expect(hlsInfo.clientTag, 'VISIONOS');
+      expect(hlsInfo.mimeType, 'application/x-mpegURL');
+      expect(hlsInfo.url, 'https://cdn.example.com/ios_234.m3u8');
+
+      // Uses GROUP-ID 233 for standard quality on iOS.
+      final standardHls = await ytm.getAudioStreamInfo(
+        'vid_ios_hls',
+        quality: AudioQualityTier.standard,
+      );
+      expect(standardHls.url, 'https://cdn.example.com/ios_233.m3u8');
+
+      // Skips WebM/Opus even if Opus preference is set and falls back to AAC/MP4.
+      final fallbackInfo = await ytm.getAudioStreamInfo(
+        'vid_ios_no_hls',
+        format: AudioFormatPreference.opus,
+      );
+      expect(fallbackInfo.mimeType, 'audio/mp4');
+      expect(fallbackInfo.url, 'https://cdn.example.com/aac.m4a');
+    },
+  );
+
+  test(
     'WindowsAudioProxy unwraps HLS Packed Audio (ID3 + ADTS AAC) when allowHls is true',
     () async {
       HttpOverrides.global = null;

@@ -1540,7 +1540,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
       await _ensurePlayerInitialized();
       if (_disposed || gen != _loadGeneration) return;
       if (_useJustAudio) {
-        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        if (!kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.android ||
+                defaultTargetPlatform == TargetPlatform.iOS ||
+                defaultTargetPlatform == TargetPlatform.macOS)) {
           WindowsAudioProxy.instance.invalidateAll();
         }
         await _justPlayer?.stop();
@@ -1629,6 +1632,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
         var sourceHeaders = info.headers;
         final isAndroid =
             !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+        final isApple = !kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.iOS ||
+                defaultTargetPlatform == TargetPlatform.macOS);
         final isHls = WindowsAudioProxy.instance.isHlsStream(info);
         final shouldProxyAndroid = isAndroid &&
             (info.headers.isNotEmpty || (isHls && isRecovery)) &&
@@ -1637,13 +1643,17 @@ class DwaniPlayerProvider extends ChangeNotifier {
               info,
               allowHls: isRecovery,
             );
+        final shouldProxyApple = isApple &&
+            !isHls &&
+            info.clientTag != LosslessModuleService.clientTag &&
+            WindowsAudioProxy.instance.shouldProxy(info);
         var proxied = false;
-        if (shouldProxyAndroid) {
+        if (shouldProxyAndroid || shouldProxyApple) {
           try {
             sourceUrl = await WindowsAudioProxy.instance.registerStream(
               info,
               patchEdts: false,
-              allowHls: isRecovery,
+              allowHls: isAndroid && isRecovery,
             );
             sourceHeaders = const {};
             proxied = true;

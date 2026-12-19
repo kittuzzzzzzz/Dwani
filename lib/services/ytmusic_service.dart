@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt;
@@ -21,6 +22,15 @@ class YtMusicService {
   @visibleForTesting
   YtMusicService.forTesting({http.Client? client})
       : _client = client ?? http.Client();
+
+  @visibleForTesting
+  TargetPlatform? debugPlatformOverride;
+
+  bool get _isApplePlatform {
+    if (kIsWeb) return false;
+    final platform = debugPlatformOverride ?? defaultTargetPlatform;
+    return platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
+  }
 
   static const String _baseUrl = 'https://music.youtube.com/youtubei/v1';
   static const String _userAgent =
@@ -1192,58 +1202,59 @@ class YtMusicService {
 
     final future = () async {
       try {
-        final resp = await _client
-            .post(
-              Uri.parse(
-                  'https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false'),
-              headers: const {
-                'Content-Type': 'application/json',
-                'User-Agent': _userAgent,
-              },
-              body: jsonEncode({
-                'context': {
-                  'client': {
-                    'clientName': 'WEB',
-                    'clientVersion': '2.20250312.04.00',
-                    'hl': 'en',
-                    'gl': 'IN',
-                  },
+        try {
+          final resp = await _client
+              .post(
+                Uri.parse(
+                    'https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false'),
+                headers: const {
+                  'Content-Type': 'application/json',
+                  'User-Agent': _userAgent,
                 },
-              }),
-            )
-            .timeout(const Duration(seconds: 4));
-        if (resp.statusCode == 200) {
-          final data = jsonDecode(resp.body) as Map<String, dynamic>;
-          final visitor = data['responseContext']?['visitorData'] as String?;
-          if (visitor != null && visitor.isNotEmpty) {
-            _visitorData = visitor;
-            _visitorFetchedAt = DateTime.now();
-            return _visitorData;
+                body: jsonEncode({
+                  'context': {
+                    'client': {
+                      'clientName': 'WEB',
+                      'clientVersion': '2.20250312.04.00',
+                      'hl': 'en',
+                      'gl': 'IN',
+                    },
+                  },
+                }),
+              )
+              .timeout(const Duration(seconds: 4));
+          if (resp.statusCode == 200) {
+            final data = jsonDecode(resp.body) as Map<String, dynamic>;
+            final visitor = data['responseContext']?['visitorData'] as String?;
+            if (visitor != null && visitor.isNotEmpty) {
+              _visitorData = visitor;
+              _visitorFetchedAt = DateTime.now();
+              return _visitorData;
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
 
-      try {
-        final resp = await _client
-            .get(
-              Uri.parse('https://www.youtube.com/sw.js_data'),
-              headers: const {'User-Agent': _userAgent},
-            )
-            .timeout(const Duration(seconds: 4));
-        if (resp.statusCode == 200) {
-          final match =
-              RegExp(r'"(Cg[A-Za-z0-9_%=-]{10,})"').firstMatch(resp.body);
-          final visitor = match?.group(1);
-          if (visitor != null && visitor.isNotEmpty) {
-            _visitorData = visitor;
-            _visitorFetchedAt = DateTime.now();
+        try {
+          final resp = await _client
+              .get(
+                Uri.parse('https://www.youtube.com/sw.js_data'),
+                headers: const {'User-Agent': _userAgent},
+              )
+              .timeout(const Duration(seconds: 4));
+          if (resp.statusCode == 200) {
+            final match =
+                RegExp(r'"(Cg[A-Za-z0-9_%=-]{10,})"').firstMatch(resp.body);
+            final visitor = match?.group(1);
+            if (visitor != null && visitor.isNotEmpty) {
+              _visitorData = visitor;
+              _visitorFetchedAt = DateTime.now();
+            }
           }
-        }
-      } catch (_) {
+        } catch (_) {}
+        return _visitorData;
       } finally {
         _visitorDataFuture = null;
       }
-      return _visitorData;
     }();
 
     _visitorDataFuture = future;
@@ -1400,6 +1411,7 @@ class YtMusicService {
       ),
     ];
 
+    final preferHls = _isApplePlatform;
     final pendingHls = <({String tag, String userAgent, String hlsUrl})>[];
 
     for (final spec in playerClients) {
@@ -1415,13 +1427,17 @@ class YtMusicService {
           sendAuth: spec.sendAuth,
           quality: quality,
           format: format,
-          onHlsUrl: (hlsUrl) {
-            pendingHls.add((
-              tag: spec.tag,
-              userAgent: spec.userAgent,
-              hlsUrl: hlsUrl,
-            ));
-          },
+          preferHls: preferHls,
+          disallowWebmOpus: preferHls,
+          onHlsUrl: preferHls
+              ? null
+              : (hlsUrl) {
+                  pendingHls.add((
+                    tag: spec.tag,
+                    userAgent: spec.userAgent,
+                    hlsUrl: hlsUrl,
+                  ));
+                },
         );
         if (info != null) {
           _streamCache[cacheKey] = _CachedStream(
@@ -1479,7 +1495,29 @@ class YtMusicService {
             )
             .timeout(spec.timeout);
 
-        final audioStreams = manifest.audioOnly.toList();
+        if (preferHls && manifest.hls.isNotEmpty) {
+          final info = AudioStreamInfo(
+            url: manifest.hls.first.url.toString(),
+            headers: {'User-Agent': spec.userAgent},
+            mimeType: 'application/x-mpegURL',
+            clientTag: spec.tag,
+          );
+          _streamCache[cacheKey] = _CachedStream(
+            info: info,
+            expiresAt: DateTime.now().add(const Duration(minutes: 30)),
+          );
+          return info;
+        }
+
+        final audioStreams = (preferHls
+                ? manifest.audioOnly.where(
+                    (s) => !_isOpusMimeOrCodec(
+                      s.codec.mimeType,
+                      s.codec.subtype,
+                    ),
+                  )
+                : manifest.audioOnly)
+            .toList();
         if (audioStreams.isNotEmpty) {
           audioStreams.sort((a, b) {
             final aBps = a.bitrate.bitsPerSecond;
@@ -1601,6 +1639,8 @@ class YtMusicService {
     bool sendAuth = false,
     AudioQualityTier quality = AudioQualityTier.lossless,
     AudioFormatPreference format = AudioFormatPreference.auto,
+    bool preferHls = false,
+    bool disallowWebmOpus = false,
     void Function(String hlsUrl)? onHlsUrl,
   }) async {
     final headers = <String, String>{
@@ -1634,6 +1674,17 @@ class YtMusicService {
     final streamingData = json['streamingData'] as Map<String, dynamic>?;
     if (streamingData == null) return null;
 
+    final hls = streamingData['hlsManifestUrl'] as String?;
+    if (preferHls && hls != null && hls.isNotEmpty) {
+      final hlsInfo = await _resolveHlsStreamInfo(
+        hlsUrl: hls,
+        clientTag: clientTag,
+        userAgent: userAgent,
+        quality: quality,
+      );
+      if (hlsInfo != null) return hlsInfo;
+    }
+
     final rawAdaptive =
         (streamingData['adaptiveFormats'] as List<dynamic>?) ?? const [];
     final rawFormats =
@@ -1645,6 +1696,9 @@ class YtMusicService {
       final mime = (entry['mimeType'] as String? ?? '').toLowerCase();
       final url = entry['url'] as String?;
       if (url != null && url.isNotEmpty && mime.startsWith('audio/')) {
+        if (disallowWebmOpus && _isOpusMimeOrCodec(mime, null)) {
+          continue;
+        }
         audioCandidates.add(entry);
       }
     }
@@ -1729,8 +1783,7 @@ class YtMusicService {
       if (status == 403) break;
     }
 
-    final hls = streamingData['hlsManifestUrl'] as String?;
-    if (hls != null && hls.isNotEmpty) {
+    if (!preferHls && hls != null && hls.isNotEmpty) {
       if (onHlsUrl != null) {
         onHlsUrl(hls);
         return null;
@@ -1795,7 +1848,8 @@ class YtMusicService {
       final hlsResp = await _client
           .get(Uri.parse(hlsUrl), headers: {'User-Agent': userAgent})
           .timeout(const Duration(seconds: 4));
-      if (hlsResp.statusCode == 200) {
+      if (hlsResp.statusCode == 200 &&
+          hlsResp.body.trimLeft().startsWith('#EXTM3U')) {
         final rawAudioHlsUrl = _extractBestAudioHlsUri(
           hlsResp.body,
           preferStandard: quality == AudioQualityTier.standard,
@@ -1807,7 +1861,8 @@ class YtMusicService {
           final mediaResp = await _client
               .get(Uri.parse(audioHlsUrl), headers: {'User-Agent': userAgent})
               .timeout(const Duration(seconds: 4));
-          if (mediaResp.statusCode == 200) {
+          if (mediaResp.statusCode == 200 &&
+              mediaResp.body.trimLeft().startsWith('#EXTM3U')) {
             return AudioStreamInfo(
               url: audioHlsUrl,
               headers: {'User-Agent': userAgent},
@@ -1832,7 +1887,8 @@ class YtMusicService {
     bool preferStandard = false,
   }) {
     final audioUris = <({int groupId, String uri})>[];
-    for (final line in masterPlaylist.split('\n')) {
+    for (final rawLine in masterPlaylist.split('\n')) {
+      final line = rawLine.trim();
       if (!line.startsWith('#EXT-X-MEDIA:') || !line.contains('TYPE=AUDIO')) {
         continue;
       }
