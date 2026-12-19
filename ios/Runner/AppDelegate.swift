@@ -146,9 +146,9 @@ import WebKit
     switch call.method {
     case "getAppVersion":
       let info = Bundle.main.infoDictionary
-      let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.3"
-      let buildRaw = (info?["CFBundleVersion"] as? String) ?? "4"
-      let buildNumber = Int(buildRaw) ?? 4
+      let versionName = (info?["CFBundleShortVersionString"] as? String) ?? "1.0.4"
+      let buildRaw = (info?["CFBundleVersion"] as? String) ?? "5"
+      let buildNumber = Int(buildRaw) ?? 5
       let bundleId = Bundle.main.bundleIdentifier ?? "com.music.dwani.dwaniMusic"
       result([
         "versionName": versionName,
