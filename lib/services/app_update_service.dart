@@ -285,6 +285,8 @@ class AppUpdateService extends ChangeNotifier {
   int get totalBytes => _totalBytes;
   String? get errorMessage => _errorMessage;
   bool get incompatibleSignature => _incompatibleSignature;
+  bool get isSelfInstallSupported =>
+      !kIsWeb && _platform != TargetPlatform.iOS;
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     if (call.method == 'openUpdateSheet') {
@@ -416,7 +418,9 @@ class AppUpdateService extends ChangeNotifier {
       _currentVersion = debugCurrentVersion!;
       return _currentVersion;
     }
-    if (!kIsWeb && _platform == TargetPlatform.android) {
+    if (!kIsWeb &&
+        (_platform == TargetPlatform.android ||
+            _platform == TargetPlatform.iOS)) {
       try {
         final raw =
             await _channel.invokeMapMethod<String, dynamic>('getAppVersion');
@@ -1037,7 +1041,9 @@ class AppUpdateService extends ChangeNotifier {
   Future<bool> openReleasePage() async {
     final url = _availableRelease?.releasePageUrl ?? _availableRelease?.downloadUrl;
     if (url == null || url.isEmpty) return false;
-    if (!kIsWeb && _platform == TargetPlatform.android) {
+    if (!kIsWeb &&
+        (_platform == TargetPlatform.android ||
+            _platform == TargetPlatform.iOS)) {
       try {
         final opened =
             await _channel.invokeMethod<bool>('openUrl', {'url': url});
@@ -1123,6 +1129,11 @@ class AppUpdateService extends ChangeNotifier {
       downloadUrl = (json['windowsUrl'] as String?)?.trim() ??
           (json['downloadUrl'] as String?)?.trim() ??
           (json['url'] as String?)?.trim();
+    } else if (_platform == TargetPlatform.iOS) {
+      downloadUrl = (json['iosUrl'] as String?)?.trim() ??
+          (json['ipaUrl'] as String?)?.trim() ??
+          (json['downloadUrl'] as String?)?.trim() ??
+          (json['url'] as String?)?.trim();
     } else {
       downloadUrl = (json['apkUrl'] as String?)?.trim() ??
           (json['downloadUrl'] as String?)?.trim() ??
@@ -1192,6 +1203,13 @@ class AppUpdateService extends ChangeNotifier {
         for (final asset in candidates) {
           if (asset.name.toLowerCase().endsWith(ext)) return asset;
         }
+      }
+      return null;
+    }
+
+    if (_platform == TargetPlatform.iOS) {
+      for (final asset in candidates) {
+        if (asset.name.toLowerCase().endsWith('.ipa')) return asset;
       }
       return null;
     }
@@ -1290,7 +1308,11 @@ class AppUpdateService extends ChangeNotifier {
         ? uri!.pathSegments.last.trim()
         : '';
     if (last.isNotEmpty && last.contains('.')) return last;
-    final ext = _platform == TargetPlatform.windows ? 'exe' : 'apk';
+    final ext = switch (_platform) {
+      TargetPlatform.windows => 'exe',
+      TargetPlatform.iOS => 'ipa',
+      _ => 'apk',
+    };
     return 'dwani-${release.versionName}.$ext';
   }
 

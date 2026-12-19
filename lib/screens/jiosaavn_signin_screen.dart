@@ -136,7 +136,9 @@ class _JioSaavnSignInScreenState extends State<JioSaavnSignInScreen> {
     setState(() => _verifying = true);
     try {
       String? cookies;
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS)) {
         cookies = await _cookieChannel.invokeMethod<String>(
           'getCookies',
           {'url': JioSaavnService.webOrigin},

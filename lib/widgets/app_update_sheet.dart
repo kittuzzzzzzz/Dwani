@@ -676,7 +676,8 @@ class AppUpdateSheet extends StatelessWidget {
                 ),
               ),
             )
-          else if (release.downloadUrl != null &&
+          else if (updater.isSelfInstallSupported &&
+              release.downloadUrl != null &&
               release.downloadUrl!.isNotEmpty)
             SizedBox(
               width: double.infinity,
@@ -715,7 +716,8 @@ class AppUpdateSheet extends StatelessWidget {
                 ),
               ),
             ),
-          if (release.releasePageUrl != null &&
+          if (updater.isSelfInstallSupported &&
+              release.releasePageUrl != null &&
               release.releasePageUrl!.isNotEmpty &&
               release.downloadUrl != null) ...[
             const SizedBox(height: 6),

@@ -62,8 +62,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool _backgroundPlayEnabled = true;
   bool _shakeToSkipEnabled = true;
   ShakeSensitivity _shakeSensitivity = ShakeSensitivity.medium;
-  bool _shakeSupported =
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool _shakeSupported = !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
   LyricsProviderType _lyricsProvider = LyricsProviderType.auto;
   bool _animatedCoverArtEnabled = true;
   AnimatedCoverProviderPreference _animatedCoverProvider =
@@ -154,8 +155,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
         orElse: () => ShakeSensitivity.medium,
       );
     }
-    _shakeSupported =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    _shakeSupported = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
     final lyricsProvStr = prefs.getString(_keyLyricsProvider);
     if (lyricsProvStr != null) {
       _lyricsProvider = LyricsProviderType.values.firstWhere(

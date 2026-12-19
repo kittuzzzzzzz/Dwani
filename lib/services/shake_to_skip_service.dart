@@ -39,8 +39,12 @@ class ShakeToSkipService {
   int _peakCount = 0;
   DateTime? _lastTriggeredAt;
 
-  bool get isAndroidSupported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get isPlatformSupported =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  bool get isAndroidSupported => isPlatformSupported;
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     if (call.method == 'onShakeDetected') {
@@ -50,7 +54,7 @@ class ShakeToSkipService {
   }
 
   Future<bool?> queryHardwareSupport() async {
-    if (!isAndroidSupported) return false;
+    if (!isPlatformSupported) return false;
     try {
       return await _channel.invokeMethod<bool>('isSupported');
     } catch (_) {
@@ -68,7 +72,7 @@ class ShakeToSkipService {
     _sensitivity = sensitivity;
     _peakCount = 0;
     _lastPeakAt = null;
-    if (!isAndroidSupported) return;
+    if (!isPlatformSupported) return;
     try {
       await _channel.invokeMethod<void>('setConfig', {
         'enabled': enabled,

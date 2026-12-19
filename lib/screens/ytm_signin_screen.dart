@@ -130,7 +130,9 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
     setState(() => _verifying = true);
     try {
       String? cookies;
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS)) {
         cookies = await _cookieChannel.invokeMethod<String>(
           'getCookies',
           {'url': 'https://music.youtube.com'},

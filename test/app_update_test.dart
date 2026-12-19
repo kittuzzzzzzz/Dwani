@@ -312,4 +312,63 @@ void main() {
     expect(updater.incompatibleSignature, isTrue);
     expect(updater.errorMessage, contains('Signing key mismatch'));
   });
+
+  test('AppUpdateService selects IPA on iOS and disables in-app self-install',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final updater = AppUpdateService.instance;
+    updater.debugResetState();
+    updater.debugPlatformOverride = TargetPlatform.iOS;
+    updater.debugCurrentVersion = const AppVersionInfo(
+      versionName: '1.0.3',
+      buildNumber: 4,
+      supportedAbis: ['arm64'],
+    );
+    updater.debugClient = MockClient((request) async {
+      return http.Response(
+        jsonEncode({
+          'tag_name': 'v1.0.4',
+          'name': 'Dwani v1.0.4',
+          'html_url': 'https://github.com/kittuzzzzzzz/Dwani/releases/tag/v1.0.4',
+          'assets': [
+            {
+              'name': 'dwani-v1.0.4-arm64-v8a.apk',
+              'browser_download_url':
+                  'https://github.com/kittuzzzzzzz/Dwani/releases/download/v1.0.4/dwani-v1.0.4-arm64-v8a.apk',
+              'size': 22000000,
+            },
+            {
+              'name': 'dwani-v1.0.4-ios-unsigned.ipa',
+              'browser_download_url':
+                  'https://github.com/kittuzzzzzzz/Dwani/releases/download/v1.0.4/dwani-v1.0.4-ios-unsigned.ipa',
+              'size': 18000000,
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    await updater.loadConfig();
+    final check = await updater.checkForUpdates(manual: true);
+    expect(check.updateAvailable, isTrue);
+    expect(check.release?.assetName, 'dwani-v1.0.4-ios-unsigned.ipa');
+    expect(updater.isSelfInstallSupported, isFalse);
+
+    String? openedUrl;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(updaterChannel, (call) async {
+      if (call.method == 'openUrl') {
+        final args = call.arguments as Map<Object?, Object?>?;
+        openedUrl = args?['url'] as String?;
+        return true;
+      }
+      return null;
+    });
+    expect(await updater.openReleasePage(), isTrue);
+    expect(
+      openedUrl,
+      'https://github.com/kittuzzzzzzz/Dwani/releases/tag/v1.0.4',
+    );
+  });
 }
