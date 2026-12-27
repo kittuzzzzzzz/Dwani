@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../screens/detail_screens.dart';
-import '../screens/spotify_screen.dart';
 import '../theme/dwani_theme.dart';
 import 'artwork_image.dart';
 import 'song_tile.dart';
@@ -35,7 +34,6 @@ class HomePlaylistsSection extends StatelessWidget {
     final theme = Theme.of(context);
     final library = context.watch<DwaniLibraryProvider>();
     final auth = _maybeWatchAuth(context);
-    final spotify = maybeWatchSpotify(context);
 
     final tiles = <Widget>[];
     final seenBrowseIds = <String>{};
@@ -171,40 +169,6 @@ class HomePlaylistsSection extends StatelessWidget {
                 ),
               );
             },
-          ),
-        );
-      }
-    }
-
-    if (spotify != null &&
-        spotify.isSignedIn &&
-        spotify.savedTracks.isNotEmpty) {
-      final idx = tiles.length;
-      tiles.add(
-        _HomeCardTile(
-          title: 'Spotify Liked Songs',
-          subtitle: 'Spotify • ${spotify.savedTracks.length} tracks',
-          thumbnailUrl: spotify.savedTracks.first.imageUrl,
-          isCircular: false,
-          cyberIndex: idx,
-          fallbackIcon: Icons.favorite_rounded,
-          onTap: () => showSpotifyLikedSongsSheet(context),
-        ),
-      );
-    }
-
-    if (spotify != null && spotify.playlists.isNotEmpty) {
-      for (final sp in spotify.playlists) {
-        final idx = tiles.length;
-        tiles.add(
-          _HomeCardTile(
-            title: sp.name,
-            subtitle: 'Spotify • ${sp.trackCount} tracks',
-            thumbnailUrl: sp.imageUrl,
-            isCircular: false,
-            cyberIndex: idx,
-            fallbackIcon: Icons.queue_music_rounded,
-            onTap: () => showSpotifyPlaylistSheet(context, sp),
           ),
         );
       }

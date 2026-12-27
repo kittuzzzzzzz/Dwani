@@ -692,7 +692,6 @@ class SystemEqResult {
 
 enum AnimatedCoverSource {
   appleMusic,
-  spotifyCanvas,
   betterLyrics,
   itunesMusicVideo,
   custom,
@@ -701,15 +700,11 @@ enum AnimatedCoverSource {
 enum AnimatedCoverProviderPreference {
   auto(
     'Auto (Best Match)',
-    'Combines Apple Music, BetterLyrics, Spotify Canvas & iTunes Video',
+    'Combines Apple Music, BetterLyrics & iTunes Video',
   ),
   appleMusic(
     'Apple Music Motion',
     'Official looping 1:1 & 3:4 album motion artwork',
-  ),
-  spotifyCanvas(
-    'Spotify Canvas',
-    'Vertical 9:16 looping track canvases via Spotify',
   ),
   betterLyrics(
     'BetterLyrics Artwork',

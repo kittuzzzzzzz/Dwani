@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -94,11 +96,13 @@ class _HlsSegmentSpec {
   final String url;
   final int? byteRangeLength;
   final int? byteRangeOffset;
+  final double durationSeconds;
 
   const _HlsSegmentSpec({
     required this.url,
     this.byteRangeLength,
     this.byteRangeOffset,
+    this.durationSeconds = 6.0,
   });
 }
 
@@ -240,6 +244,8 @@ class _HlsSetupResult {
   final List<_HlsSegmentSpec> segments;
   final Map<int, Uint8List> cachedSegments;
   final _MpegTsAudioExtractor? tsExtractor;
+  final int targetDuration;
+  final Uint8List? initBytes;
 
   _HlsSetupResult({
     required this.mode,
@@ -248,6 +254,8 @@ class _HlsSetupResult {
     required this.segments,
     required this.cachedSegments,
     this.tsExtractor,
+    this.targetDuration = 7,
+    this.initBytes,
   });
 }
 
@@ -255,7 +263,8 @@ class _ProxiedStreamEntry {
   final AudioStreamInfo info;
   final String contentType;
   final bool patchEdts;
-  final bool isHls;
+  bool isHls;
+  bool hlsAsPlaylist;
   bool disposed = false;
   Future<_InitialChunkResult>? initialChunkFuture;
   Future<_HlsSetupResult>? hlsSetupFuture;
@@ -266,6 +275,7 @@ class _ProxiedStreamEntry {
     required this.contentType,
     this.patchEdts = true,
     this.isHls = false,
+    this.hlsAsPlaylist = false,
   });
 
   void disposeEntry() {
@@ -274,22 +284,26 @@ class _ProxiedStreamEntry {
   }
 }
 
-/// Local loopback HTTP proxy for Windows playback via Media Foundation.
+/// Local loopback HTTP proxy for Windows, Android, and Apple playback.
 ///
-/// Solves four Windows `IMFSourceResolver` limitations with YouTube streams:
+/// Solves four platform limitations with YouTube streams:
 /// 1. Forwards the per-client `User-Agent` / headers required by `googlevideo`.
 /// 2. Streams in bounded 256 KB `Range` chunks so YouTube does not throttle
 ///    open-ended `GET` requests.
 /// 3. Patches fragmented-MP4 `edts` boxes to `free` on byte-0 reads so
-///    Media Foundation does not spuriously emit `MF_MEDIA_ENGINE_EVENT_ENDED`.
-/// 4. Unwraps HLS audio playlists (Packed Audio ADTS AAC, MPEG-TS AAC, and
-///    fMP4 `#EXT-X-MAP`) into native Media Foundation byte streams.
+///    Windows Media Foundation does not spuriously emit `MF_MEDIA_ENGINE_EVENT_ENDED`.
+/// 4. Unwraps HLS playlists into raw streams (Windows/Android) OR re-serves HLS
+///    Packed Audio / MPEG-TS / DASH fMP4 (`sidx`) as a compliant local VOD
+///    `.m3u8` playlist with proper `.aac` / `.m4s` extensions & MIME types for
+///    Apple `AVPlayer`.
 class WindowsAudioProxy {
   WindowsAudioProxy._();
   static final WindowsAudioProxy instance = WindowsAudioProxy._();
 
+  static const int _initialChunkSize = 64 * 1024;
   static const int _chunkSize = 256 * 1024;
   static const int _maxActiveStreams = 3;
+  static const int _maxCachedPlaylistSegments = 16;
 
   HttpServer? _server;
   Future<HttpServer>? _startingFuture;
@@ -321,6 +335,9 @@ class WindowsAudioProxy {
     AudioStreamInfo info, {
     bool patchEdts = true,
     bool allowHls = false,
+    bool hlsAsPlaylist = false,
+    bool dashAsHlsPlaylist = false,
+    bool preservePrevious = false,
   }) async {
     if (!shouldProxy(info, allowHls: allowHls)) return info.url;
     final server = await _ensureServer();
@@ -329,15 +346,19 @@ class WindowsAudioProxy {
     final id = 's${++_nextId}';
     final contentType = _normalizeContentType(info.mimeType);
 
-    // Mark older entries disposed so any lingering chunk loops abort promptly.
-    for (final existing in _entries.values) {
-      existing.disposeEntry();
+    // Mark older entries disposed so any lingering chunk loops abort promptly,
+    // unless crossfading expects the outgoing track stream to keep playing.
+    if (!preservePrevious) {
+      for (final existing in _entries.values) {
+        existing.disposeEntry();
+      }
     }
     final entry = _ProxiedStreamEntry(
       info: info,
       contentType: contentType,
       patchEdts: patchEdts,
       isHls: isHls,
+      hlsAsPlaylist: isHls && hlsAsPlaylist,
     );
     _entries[id] = entry;
     while (_entries.length > _maxActiveStreams) {
@@ -347,7 +368,30 @@ class WindowsAudioProxy {
 
     if (isHls) {
       final setup = await _getHlsSetup(entry);
+      if (hlsAsPlaylist) {
+        return 'http://${server.address.address}:${server.port}/$id/index.m3u8';
+      }
       return 'http://${server.address.address}:${server.port}/$id${setup.extension}';
+    }
+
+    if (dashAsHlsPlaylist && contentType.contains('mp4')) {
+      final init = await _getInitialChunk(entry);
+      if (init.statusCode < 400) {
+        final dashSetup = _tryBuildDashSidxHlsSetup(entry.info.url, init.bytes);
+        if (dashSetup != null) {
+          entry.isHls = true;
+          entry.hlsAsPlaylist = true;
+          entry.hlsSetupFuture = Future.value(dashSetup);
+          if (!dashSetup.cachedSegments.containsKey(0) &&
+              dashSetup.segments.isNotEmpty) {
+            unawaited(
+              _getPlaylistSegment(entry, dashSetup, 0)
+                  .then((_) {}, onError: (_) {}),
+            );
+          }
+          return 'http://${server.address.address}:${server.port}/$id/index.m3u8';
+        }
+      }
     }
 
     final ext = _extensionForMime(contentType);
@@ -470,10 +514,28 @@ class WindowsAudioProxy {
     int? nextByteLen;
     int? nextByteOffset;
     var runningOffset = 0;
+    int? targetDuration;
+    var nextExtInf = 6.0;
+    var maxExtInf = 0.0;
 
     for (final rawLine in body.split(RegExp(r'\r?\n'))) {
       final line = rawLine.trim();
       if (line.isEmpty) continue;
+      if (line.startsWith('#EXT-X-TARGETDURATION:')) {
+        targetDuration = int.tryParse(
+          line.substring('#EXT-X-TARGETDURATION:'.length).trim(),
+        );
+        continue;
+      }
+      if (line.startsWith('#EXTINF:')) {
+        final rawDur =
+            line.substring('#EXTINF:'.length).split(',').first.trim();
+        final parsed = double.tryParse(rawDur);
+        if (parsed != null && parsed > 0) {
+          nextExtInf = parsed;
+        }
+        continue;
+      }
       if (line.startsWith('#EXT-X-KEY:')) {
         if (!line.contains('METHOD=NONE')) {
           throw HttpException('Encrypted HLS is unsupported', uri: playlistUri);
@@ -504,20 +566,25 @@ class WindowsAudioProxy {
       if (line.startsWith('#')) continue;
 
       final segUrl = playlistUri.resolve(line).toString();
+      if (nextExtInf > maxExtInf) maxExtInf = nextExtInf;
       segments.add(
         _HlsSegmentSpec(
           url: segUrl,
           byteRangeLength: nextByteLen,
           byteRangeOffset: nextByteOffset,
+          durationSeconds: nextExtInf,
         ),
       );
       nextByteLen = null;
       nextByteOffset = null;
+      nextExtInf = 6.0;
     }
 
     if (segments.isEmpty) {
       throw HttpException('HLS playlist contained 0 segments', uri: playlistUri);
     }
+    final resolvedTargetDur =
+        math.max(1, targetDuration ?? math.max(1, maxExtInf.ceil()));
 
     if (initMapUrl != null) {
       final initBytes = await _fetchRawSegment(
@@ -535,6 +602,17 @@ class WindowsAudioProxy {
       if (seg0Bytes == null) {
         throw HttpException('Failed to fetch HLS segment 0', uri: playlistUri);
       }
+      if (entry.hlsAsPlaylist) {
+        return _HlsSetupResult(
+          mode: _HlsStreamMode.fmp4,
+          contentType: 'audio/mp4',
+          extension: '.m4s',
+          segments: segments,
+          cachedSegments: {0: seg0Bytes},
+          targetDuration: resolvedTargetDur,
+          initBytes: patchedInit,
+        );
+      }
       final cached = <int, Uint8List>{
         0: Uint8List.fromList([...patchedInit, ...seg0Bytes]),
       };
@@ -544,6 +622,7 @@ class WindowsAudioProxy {
         extension: '.m4a',
         segments: segments,
         cachedSegments: cached,
+        targetDuration: resolvedTargetDur,
       );
     }
 
@@ -557,6 +636,16 @@ class WindowsAudioProxy {
         (seg0Bytes.length < 376 || seg0Bytes[188] == 0x47);
 
     if (isMpegTs) {
+      if (entry.hlsAsPlaylist) {
+        return _HlsSetupResult(
+          mode: _HlsStreamMode.mpegTs,
+          contentType: 'video/mp2t',
+          extension: '.ts',
+          segments: segments,
+          cachedSegments: {0: seg0Bytes},
+          targetDuration: resolvedTargetDur,
+        );
+      }
       final extractor = _MpegTsAudioExtractor();
       final extracted = extractor.extract(seg0Bytes);
       return _HlsSetupResult(
@@ -566,6 +655,7 @@ class WindowsAudioProxy {
         segments: segments,
         cachedSegments: {0: extracted},
         tsExtractor: extractor,
+        targetDuration: resolvedTargetDur,
       );
     }
 
@@ -574,7 +664,120 @@ class WindowsAudioProxy {
       contentType: 'audio/aac',
       extension: '.aac',
       segments: segments,
-      cachedSegments: {0: _stripLeadingId3(seg0Bytes)},
+      // Keep YouTube's ID3 transportStreamTimestamp header intact for Apple
+      // Packed Audio HLS playlists; strip it only when unwrapping to raw ADTS.
+      cachedSegments: {
+        0: entry.hlsAsPlaylist ? seg0Bytes : _stripLeadingId3(seg0Bytes),
+      },
+      targetDuration: resolvedTargetDur,
+    );
+  }
+
+  _HlsSetupResult? _tryBuildDashSidxHlsSetup(
+    String streamUrl,
+    Uint8List initBytes,
+  ) {
+    if (initBytes.length < 32) return null;
+    final bd = ByteData.sublistView(initBytes);
+    var off = 0;
+    var hasMvex = false;
+    int? moovEnd;
+    int? sidxOff;
+    int? sidxSize;
+
+    while (off + 8 <= initBytes.length) {
+      final size = bd.getUint32(off);
+      if (size < 8 || off + size > initBytes.length) break;
+      final type = _readBoxType(initBytes, off + 4);
+      if (type == 'moov') {
+        var subOff = off + 8;
+        final curMoovEnd = off + size;
+        moovEnd = curMoovEnd;
+        while (subOff + 8 <= curMoovEnd) {
+          final subSize = bd.getUint32(subOff);
+          if (subSize < 8 || subOff + subSize > curMoovEnd) break;
+          if (_readBoxType(initBytes, subOff + 4) == 'mvex') {
+            hasMvex = true;
+            break;
+          }
+          subOff += subSize;
+        }
+      } else if (type == 'sidx') {
+        sidxOff = off;
+        sidxSize = size;
+        break;
+      }
+      off += size;
+    }
+
+    if (!hasMvex || sidxOff == null || sidxSize == null || sidxSize < 32) {
+      return null;
+    }
+
+    final version = initBytes[sidxOff + 8];
+    if (version != 0 && version != 1) return null;
+    final timescale = bd.getUint32(sidxOff + 16);
+    if (timescale == 0) return null;
+
+    var p = sidxOff + 20;
+    final offsetFieldBytes = version == 0 ? 4 : 8;
+    if (p + offsetFieldBytes * 2 + 4 > sidxOff + sidxSize) return null;
+    p += offsetFieldBytes; // skip earliest_presentation_time
+    final firstOffset =
+        version == 0 ? bd.getUint32(p) : bd.getUint64(p);
+    p += offsetFieldBytes;
+    p += 2; // reserved
+    final refCount = bd.getUint16(p);
+    p += 2;
+    if (refCount <= 0 || p + refCount * 12 > sidxOff + sidxSize) {
+      return null;
+    }
+
+    final sidxEnd = sidxOff + sidxSize;
+    var curOffset = sidxEnd + firstOffset;
+    final segments = <_HlsSegmentSpec>[];
+    var maxDur = 0.0;
+    for (var i = 0; i < refCount; i++) {
+      final w0 = bd.getUint32(p);
+      final refType = (w0 >> 31) & 1;
+      if (refType != 0) return null;
+      final refSize = w0 & 0x7FFFFFFF;
+      final durTicks = bd.getUint32(p + 4);
+      final durSec = durTicks / timescale;
+      if (durSec > maxDur) maxDur = durSec;
+      segments.add(
+        _HlsSegmentSpec(
+          url: streamUrl,
+          byteRangeLength: refSize,
+          byteRangeOffset: curOffset,
+          durationSeconds: durSec > 0 ? durSec : 6.0,
+        ),
+      );
+      curOffset += refSize;
+      p += 12;
+    }
+
+    final initEnd =
+        (moovEnd != null && moovEnd <= sidxOff) ? moovEnd : sidxEnd;
+    final headerInit = Uint8List.fromList(initBytes.sublist(0, initEnd));
+    final cached = <int, Uint8List>{};
+    final firstSeg = segments.first;
+    final seg0End =
+        (firstSeg.byteRangeOffset ?? 0) + (firstSeg.byteRangeLength ?? 0);
+    if (seg0End > 0 && seg0End <= initBytes.length) {
+      cached[0] = Uint8List.fromList(
+        initBytes.sublist(firstSeg.byteRangeOffset!, seg0End),
+      );
+    }
+
+    return _HlsSetupResult(
+      mode: _HlsStreamMode.fmp4,
+      contentType: 'audio/mp4',
+      extension: '.m4s',
+      segments: segments,
+      cachedSegments: cached,
+      targetDuration: math.max(1, maxDur.ceil()),
+      initBytes: headerInit,
     );
   }
 
@@ -676,6 +879,40 @@ class WindowsAudioProxy {
     return future;
   }
 
+  Future<Uint8List?> _getPlaylistSegment(
+    _ProxiedStreamEntry entry,
+    _HlsSetupResult setup,
+    int index,
+  ) {
+    if (index < 0 || index >= setup.segments.length) {
+      return Future.value(null);
+    }
+    final cached = setup.cachedSegments[index];
+    if (cached != null) return Future.value(cached);
+    final inflight = entry._hlsInflight[index];
+    if (inflight != null) return inflight;
+
+    final future = () async {
+      final raw = await _fetchRawSegment(entry, setup.segments[index]);
+      if (raw == null || entry.disposed) return null;
+      if (!entry.disposed) {
+        setup.cachedSegments[index] = raw;
+        while (setup.cachedSegments.length > _maxCachedPlaylistSegments) {
+          final evictKey = setup.cachedSegments.keys
+              .firstWhere((k) => k != 0 && k != index, orElse: () => -1);
+          if (evictKey < 0) break;
+          setup.cachedSegments.remove(evictKey);
+        }
+      }
+      return raw;
+    }().whenComplete(() {
+      entry._hlsInflight.remove(index);
+    });
+
+    entry._hlsInflight[index] = future;
+    return future;
+  }
+
   Future<_InitialChunkResult> _getInitialChunk(_ProxiedStreamEntry entry) {
     final existing = entry.initialChunkFuture;
     if (existing != null) return existing;
@@ -694,7 +931,7 @@ class WindowsAudioProxy {
           Uri.parse(entry.info.url),
           headers: {
             ...entry.info.headers,
-            'Range': 'bytes=0-${_chunkSize - 1}',
+            'Range': 'bytes=0-${_initialChunkSize - 1}',
           },
         )
         .timeout(const Duration(seconds: 12));
@@ -734,7 +971,7 @@ class WindowsAudioProxy {
       await _safeClose(req.response);
       return;
     }
-    final key = segments.last.split('.').first;
+    final key = segments.first.split('.').first;
     final entry = _entries[key];
     if (entry == null || entry.disposed) {
       req.response.statusCode = HttpStatus.notFound;
@@ -751,6 +988,17 @@ class WindowsAudioProxy {
     );
 
     if (entry.isHls) {
+      if (entry.hlsAsPlaylist) {
+        final subPath = segments.length > 1 ? segments.last : 'index.m3u8';
+        await _handleHlsPlaylistRequest(
+          req,
+          entry,
+          entryKey: key,
+          subPath: subPath,
+          isClientClosed: () => clientClosed || entry.disposed,
+        );
+        return;
+      }
       await _handleHlsRequest(
         req,
         entry,
@@ -838,6 +1086,150 @@ class WindowsAudioProxy {
     }
   }
 
+  Future<void> _handleHlsPlaylistRequest(
+    HttpRequest req,
+    _ProxiedStreamEntry entry, {
+    required String entryKey,
+    required String subPath,
+    required bool Function() isClientClosed,
+  }) async {
+    try {
+      final setup = await _getHlsSetup(entry);
+      if (isClientClosed()) {
+        await _safeClose(req.response);
+        return;
+      }
+
+      final server = _server;
+      final baseUrl =
+          'http://${server?.address.address ?? '127.0.0.1'}:${server?.port ?? req.requestedUri.port}/$entryKey';
+
+      if (subPath == 'index.m3u8') {
+        final buf = StringBuffer()
+          ..writeln('#EXTM3U')
+          ..writeln(
+            setup.mode == _HlsStreamMode.fmp4
+                ? '#EXT-X-VERSION:7'
+                : '#EXT-X-VERSION:3',
+          )
+          ..writeln('#EXT-X-TARGETDURATION:${setup.targetDuration}')
+          ..writeln('#EXT-X-MEDIA-SEQUENCE:0')
+          ..writeln('#EXT-X-PLAYLIST-TYPE:VOD');
+        if (setup.mode == _HlsStreamMode.fmp4 && setup.initBytes != null) {
+          buf.writeln('#EXT-X-MAP:URI="$baseUrl/init.mp4"');
+        }
+        final ext = setup.extension;
+        for (var i = 0; i < setup.segments.length; i++) {
+          final dur = setup.segments[i].durationSeconds.toStringAsFixed(6);
+          buf.writeln('#EXTINF:$dur,');
+          buf.writeln('$baseUrl/seg_$i$ext');
+        }
+        buf.writeln('#EXT-X-ENDLIST');
+        final bytes = Uint8List.fromList(utf8.encode(buf.toString()));
+        await _serveBytesResponse(
+          req,
+          bytes,
+          contentType: 'application/vnd.apple.mpegurl',
+        );
+        return;
+      }
+
+      if (subPath == 'init.mp4' && setup.initBytes != null) {
+        await _serveBytesResponse(
+          req,
+          setup.initBytes!,
+          contentType: 'audio/mp4',
+        );
+        return;
+      }
+
+      final segMatch = RegExp(r'^seg_(\d+)\.(aac|ts|m4s)$').firstMatch(subPath);
+      if (segMatch != null) {
+        final index = int.parse(segMatch.group(1)!);
+        final segBytes = await _getPlaylistSegment(entry, setup, index);
+        if (isClientClosed()) {
+          await _safeClose(req.response);
+          return;
+        }
+        if (segBytes == null) {
+          req.response.statusCode = HttpStatus.badGateway;
+          await _safeClose(req.response);
+          return;
+        }
+        if (index + 1 < setup.segments.length) {
+          unawaited(
+            _getPlaylistSegment(entry, setup, index + 1)
+                .then((_) {}, onError: (_) {}),
+          );
+        }
+        await _serveBytesResponse(
+          req,
+          segBytes,
+          contentType: setup.contentType,
+        );
+        return;
+      }
+
+      req.response.statusCode = HttpStatus.notFound;
+      await _safeClose(req.response);
+    } catch (_) {
+      try {
+        req.response.statusCode = HttpStatus.badGateway;
+      } catch (_) {}
+      await _safeClose(req.response);
+    }
+  }
+
+  Future<void> _serveBytesResponse(
+    HttpRequest req,
+    Uint8List bytes, {
+    required String contentType,
+  }) async {
+    if (req.method == 'HEAD') {
+      req.response.statusCode = HttpStatus.ok;
+      req.response.headers.set('Accept-Ranges', 'bytes');
+      req.response.headers.set('Content-Type', contentType);
+      req.response.contentLength = bytes.length;
+      await _safeClose(req.response);
+      return;
+    }
+
+    final rangeHeader = req.headers.value('range');
+    final rangeMatch = rangeHeader != null
+        ? RegExp(r'bytes=(\d+)-(\d*)').firstMatch(rangeHeader)
+        : null;
+
+    if (rangeMatch != null) {
+      final start = int.parse(rangeMatch.group(1)!);
+      final endStr = rangeMatch.group(2)!;
+      if (start >= bytes.length) {
+        req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        req.response.headers.set('Content-Range', 'bytes */${bytes.length}');
+        await _safeClose(req.response);
+        return;
+      }
+      final requestedEnd =
+          endStr.isNotEmpty ? int.parse(endStr) : bytes.length - 1;
+      final end = requestedEnd.clamp(start, bytes.length - 1);
+      final slice = Uint8List.sublistView(bytes, start, end + 1);
+      req.response.statusCode = HttpStatus.partialContent;
+      req.response.headers.set('Accept-Ranges', 'bytes');
+      req.response.headers.set('Content-Type', contentType);
+      req.response.headers.set('Content-Range', 'bytes $start-$end/${bytes.length}');
+      req.response.contentLength = slice.length;
+      req.response.add(slice);
+      await _safeClose(req.response);
+      return;
+    }
+
+    req.response.statusCode = HttpStatus.ok;
+    req.response.headers.set('Accept-Ranges', 'bytes');
+    req.response.headers.set('Content-Type', contentType);
+    req.response.contentLength = bytes.length;
+    req.response.add(bytes);
+    await _safeClose(req.response);
+  }
+
   Future<void> _handleHlsRequest(
     HttpRequest req,
     _ProxiedStreamEntry entry, {
@@ -878,6 +1270,15 @@ class WindowsAudioProxy {
         if (isClientClosed()) break;
         final segBytes = await _getTransformedHlsSegment(entry, setup, i);
         if (segBytes == null || isClientClosed()) break;
+        // Prefetch the next segment in the background for stateless modes so
+        // playback does not stall between HLS segment boundaries.
+        if (setup.mode != _HlsStreamMode.mpegTs &&
+            i + 1 < setup.segments.length) {
+          unawaited(
+            _getTransformedHlsSegment(entry, setup, i + 1)
+                .then((_) {}, onError: (_) {}),
+          );
+        }
         if (segBytes.isNotEmpty) {
           try {
             req.response.add(segBytes);

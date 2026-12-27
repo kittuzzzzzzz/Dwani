@@ -14,14 +14,14 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
       androidLoadControl: ja.AndroidLoadControl(
         minBufferDuration: Duration(seconds: 45),
         maxBufferDuration: Duration(seconds: 90),
-        bufferForPlaybackDuration: Duration(milliseconds: 400),
-        bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 1200),
+        bufferForPlaybackDuration: Duration(milliseconds: 250),
+        bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 750),
         prioritizeTimeOverSizeThresholds: true,
         backBufferDuration: Duration(seconds: 15),
       ),
       darwinLoadControl: ja.DarwinLoadControl(
         automaticallyWaitsToMinimizeStalling: false,
-        preferredForwardBufferDuration: Duration(seconds: 30),
+        preferredForwardBufferDuration: Duration(seconds: 20),
       ),
     ),
   );

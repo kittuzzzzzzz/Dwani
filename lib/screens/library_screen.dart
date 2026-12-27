@@ -22,8 +22,8 @@ class LibraryScreen extends StatelessWidget {
     final isDark = glass.isDark;
     final library = context.watch<DwaniLibraryProvider>();
     final auth = context.watch<DwaniAuthProvider>();
-    final spotify = maybeWatchSpotify(context);
     final jioSaavn = maybeWatchJioSaavn(context);
+    final spotify = maybeWatchSpotify(context);
     final settings = context.read<DwaniSettingsProvider>();
     final player = context.read<DwaniPlayerProvider>();
 
@@ -344,7 +344,7 @@ class LibraryScreen extends StatelessWidget {
                     isDark: isDark,
                   ),
 
-                  // Spotify Android SDK Integration Card
+                  // Spotify Account Card
                   AuroraGlassCard(
                     margin: const EdgeInsets.only(bottom: 12),
                     accentBorderColor: kSpotifyGreen.withValues(alpha: 0.30),
@@ -371,7 +371,7 @@ class LibraryScreen extends StatelessWidget {
                       subtitle: Text(
                         spotify?.isSignedIn == true
                             ? 'Signed in as ${spotify?.profile?.displayName ?? 'Spotify User'}'
-                            : 'Connect your account to play your playlists and Liked Songs',
+                            : 'Connect your Spotify account for playlists, Liked Songs & search',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 12),
@@ -398,7 +398,7 @@ class LibraryScreen extends StatelessWidget {
                   ),
                   if (spotify != null &&
                       spotify.isSignedIn &&
-                      spotify.savedTracks.isNotEmpty)
+                      spotify.likedTracks.isNotEmpty)
                     AuroraGlassCard(
                       margin: const EdgeInsets.only(bottom: 12),
                       accentBorderColor: kSpotifyGreen.withValues(alpha: 0.25),
@@ -426,7 +426,7 @@ class LibraryScreen extends StatelessWidget {
                           ),
                         ),
                         subtitle: Text(
-                          '${spotify.savedTracks.length} liked tracks • Tap to browse or play',
+                          '${spotify.likedTracks.length} liked tracks • Tap to browse or play',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 12),

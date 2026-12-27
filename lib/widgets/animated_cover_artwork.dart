@@ -331,8 +331,6 @@ class _MotionArtBadge extends StatelessWidget {
 
   String get _badgeText {
     switch (cover.source) {
-      case AnimatedCoverSource.spotifyCanvas:
-        return 'CANVAS';
       case AnimatedCoverSource.itunesMusicVideo:
         return 'VIDEO';
       case AnimatedCoverSource.betterLyrics:

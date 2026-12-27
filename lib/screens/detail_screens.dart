@@ -800,8 +800,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final settings = context.watch<DwaniSettingsProvider>();
     final library = context.read<DwaniLibraryProvider>();
     final auth = context.watch<DwaniAuthProvider>();
-    final spotify = maybeWatchSpotify(context);
     final jioSaavn = maybeWatchJioSaavn(context);
+    final spotify = maybeWatchSpotify(context);
     final player = context.watch<DwaniPlayerProvider>();
     final messenger = ScaffoldMessenger.of(context);
 
@@ -809,8 +809,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'YouTube Music',
       'Google',
       'Personalized',
-      'Spotify',
       'JioSaavn',
+      'Spotify',
       'Account',
       'Sign In',
       'Sign Out',
@@ -818,6 +818,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final showPlayback = _matchesQuery([
       'Playback',
       'Background',
+      'Autoplay',
+      'Automix',
+      'Crossfade',
+      'Transition',
       'Shake',
       'Sensitivity',
     ]);
@@ -1173,25 +1177,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(
                                 isDark: isDark,
-                                title: 'Spotify',
-                                subtitle: spotify?.isSignedIn == true
-                                    ? '${spotify?.profile?.displayName ?? 'Spotify'} • ${spotify?.playlists.length ?? 0} playlists • ${spotify?.savedTracks.length ?? 0} liked'
-                                    : 'Connect your account to play your playlists and Liked Songs',
-                                trailingValue: spotify?.isSignedIn == true
-                                    ? 'Connected'
-                                    : null,
-                                showChevron: true,
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => const SpotifyScreen(),
-                                    ),
-                                  );
-                                },
-                              ),
-                              _SettingsGlassDivider(isDark: isDark),
-                              _SettingsGlassRow(
-                                isDark: isDark,
                                 title: 'JioSaavn',
                                 subtitle: jioSaavn?.isSignedIn == true
                                     ? 'Signed in as ${jioSaavn?.profile?.displayName ?? 'JioSaavn User'} • ${jioSaavn?.playlists.length ?? 0} playlists • ${jioSaavn?.likedTracks.length ?? 0} liked'
@@ -1204,6 +1189,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   Navigator.of(context).push(
                                     MaterialPageRoute(
                                       builder: (_) => const JioSaavnScreen(),
+                                    ),
+                                  );
+                                },
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Spotify',
+                                subtitle: spotify?.isSignedIn == true
+                                    ? 'Signed in as ${spotify?.profile?.displayName ?? 'Spotify User'} • ${spotify?.playlists.length ?? 0} playlists • ${spotify?.likedTracks.length ?? 0} liked'
+                                    : 'Sign in via OAuth to connect playlists, Liked Songs & search',
+                                trailingValue: spotify?.isSignedIn == true
+                                    ? 'Connected'
+                                    : null,
+                                showChevron: true,
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => const SpotifyScreen(),
                                     ),
                                   );
                                 },
@@ -1241,6 +1245,133 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 onTap: () => settings.setBackgroundPlayEnabled(
                                   !settings.backgroundPlayEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Autoplay',
+                                subtitle:
+                                    'Keep playing similar songs when your queue ends',
+                                trailing: Switch(
+                                  value: settings.autoplayEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setAutoplayEnabled(val),
+                                ),
+                                onTap: () => settings.setAutoplayEnabled(
+                                  !settings.autoplayEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Automix',
+                                subtitle: settings.automixEnabled
+                                    ? 'Adaptive DJ-style transitions between tracks'
+                                    : 'Smart seamless transitions based on track length',
+                                trailing: Switch(
+                                  value: settings.automixEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setAutomixEnabled(val),
+                                ),
+                                onTap: () => settings.setAutomixEnabled(
+                                  !settings.automixEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Crossfade',
+                                subtitle: settings.crossfadeDurationSeconds == 0
+                                    ? (settings.automixEnabled
+                                        ? 'Managed by Automix (adaptive blend)'
+                                        : 'Off — play tracks back to back')
+                                    : 'Blend songs over ${settings.crossfadeDurationSeconds}s',
+                                trailingValue:
+                                    settings.crossfadeDurationSeconds == 0
+                                        ? (settings.automixEnabled
+                                            ? 'Auto'
+                                            : 'Off')
+                                        : '${settings.crossfadeDurationSeconds}s',
+                              ),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                                child: Column(
+                                  children: [
+                                    SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        activeTrackColor: glass.accentPrimary,
+                                        inactiveTrackColor: isDark
+                                            ? Colors.white
+                                                .withValues(alpha: 0.14)
+                                            : Colors.black
+                                                .withValues(alpha: 0.12),
+                                        thumbColor: Colors.white,
+                                        overlayColor: glass.accentPrimary
+                                            .withValues(alpha: 0.18),
+                                      ),
+                                      child: Slider(
+                                        value: settings.crossfadeDurationSeconds
+                                            .toDouble(),
+                                        min: 0,
+                                        max: 12,
+                                        divisions: 12,
+                                        label: settings
+                                                    .crossfadeDurationSeconds ==
+                                                0
+                                            ? (settings.automixEnabled
+                                                ? 'Auto'
+                                                : 'Off')
+                                            : '${settings.crossfadeDurationSeconds}s',
+                                        onChanged: (val) =>
+                                            settings.setCrossfadeDurationSeconds(
+                                          val.round(),
+                                        ),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            settings.automixEnabled
+                                                ? 'Auto'
+                                                : 'Off',
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                              color: theme.colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                          ),
+                                          Text(
+                                            '6s',
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                              color: theme.colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                          ),
+                                          Text(
+                                            '12s',
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                              color: theme.colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               _SettingsGlassDivider(isDark: isDark),
@@ -1441,7 +1572,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 isDark: isDark,
                                 title: 'Animated Cover Art',
                                 subtitle:
-                                    'Play looping motion sleeves from Apple Music, BetterLyrics, Spotify Canvas & more.',
+                                    'Play looping motion sleeves from Apple Music, BetterLyrics & iTunes Video.',
                                 trailing: Switch(
                                   value: settings.animatedCoverArtEnabled,
                                   activeThumbColor: Colors.white,
@@ -2144,7 +2275,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: TextStyle(fontWeight: FontWeight.w800),
                 ),
                 subtitle: Text(
-                  'Choose source for looping motion artwork. Spotify Canvas uses your Library > Spotify sp_dc cookie or sign-in.',
+                  'Choose source for looping motion artwork across Apple Music, BetterLyrics, and iTunes Video.',
                 ),
               ),
               ...AnimatedCoverProviderPreference.values.map((p) {

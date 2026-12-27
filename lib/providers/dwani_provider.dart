@@ -38,6 +38,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyAudioFormat = 'dwani_audio_format';
   static const _keyLiquidGlassEnabled = 'dwani_liquid_glass_enabled';
   static const _keyBackgroundPlayEnabled = 'dwani_background_play_enabled';
+  static const _keyAutoplayEnabled = 'dwani_autoplay_enabled';
+  static const _keyAutomixEnabled = 'dwani_automix_enabled';
+  static const _keyCrossfadeDurationSeconds = 'dwani_crossfade_duration_seconds';
   static const _keyShakeToSkipEnabled = 'dwani_shake_to_skip_enabled';
   static const _keyShakeSensitivity = 'dwani_shake_sensitivity';
   static const _keyLyricsProvider = 'dwani_lyrics_provider';
@@ -60,6 +63,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   int? _androidSdkInt;
   bool _backgroundPlayEnabled = true;
+  bool _autoplayEnabled = true;
+  bool _automixEnabled = false;
+  int _crossfadeDurationSeconds = 0;
   bool _shakeToSkipEnabled = true;
   ShakeSensitivity _shakeSensitivity = ShakeSensitivity.medium;
   bool _shakeSupported = !kIsWeb &&
@@ -85,6 +91,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
       _liquidGlassSupported && _liquidGlassEnabled;
   int? get androidSdkInt => _androidSdkInt;
   bool get backgroundPlayEnabled => _backgroundPlayEnabled;
+  bool get autoplayEnabled => _autoplayEnabled;
+  bool get automixEnabled => _automixEnabled;
+  int get crossfadeDurationSeconds => _crossfadeDurationSeconds;
   bool get shakeToSkipEnabled => _shakeToSkipEnabled;
   ShakeSensitivity get shakeSensitivity => _shakeSensitivity;
   bool get shakeSupported => _shakeSupported;
@@ -147,6 +156,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     _backgroundPlayEnabled =
         prefs.getBool(_keyBackgroundPlayEnabled) ?? true;
+    _autoplayEnabled = prefs.getBool(_keyAutoplayEnabled) ?? true;
+    _automixEnabled = prefs.getBool(_keyAutomixEnabled) ?? false;
+    _crossfadeDurationSeconds =
+        (prefs.getInt(_keyCrossfadeDurationSeconds) ?? 0).clamp(0, 12);
     _shakeToSkipEnabled = prefs.getBool(_keyShakeToSkipEnabled) ?? true;
     final shakeSensStr = prefs.getString(_keyShakeSensitivity);
     if (shakeSensStr != null) {
@@ -251,6 +264,29 @@ class DwaniSettingsProvider extends ChangeNotifier {
             .requestNotificationPermission(force: true),
       );
     }
+  }
+
+  Future<void> setAutoplayEnabled(bool enabled) async {
+    _autoplayEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyAutoplayEnabled, enabled);
+  }
+
+  Future<void> setAutomixEnabled(bool enabled) async {
+    _automixEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyAutomixEnabled, enabled);
+  }
+
+  Future<void> setCrossfadeDurationSeconds(int seconds) async {
+    final clamped = seconds.clamp(0, 12);
+    if (_crossfadeDurationSeconds == clamped) return;
+    _crossfadeDurationSeconds = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyCrossfadeDurationSeconds, clamped);
   }
 
   Future<void> setShakeToSkipEnabled(bool enabled) async {
@@ -763,13 +799,22 @@ class DwaniPlayerProvider extends ChangeNotifier {
   final DwaniSettingsProvider settings;
 
   ja.AudioPlayer? _justPlayer;
+  ja.AudioPlayer? _outgoingJustPlayer;
   AudioPlayer? _fallbackPlayer;
+  AudioPlayer? _outgoingFallbackPlayer;
   AudioSession? _audioSession;
   final List<StreamSubscription<dynamic>> _playerSubs = [];
   bool _playerInitialized = false;
   int _completedGen = -1;
   bool _handlingCompletion = false;
   bool _pausedByAudioFocus = false;
+  Timer? _crossfadeTimer;
+  bool _isCrossfading = false;
+  bool _crossfadeStarted = false;
+  double _crossfadeProgress = 0.0;
+  Duration _crossfadeFadeDuration = Duration.zero;
+  int _crossfadeTriggeredGen = -1;
+  int _autoplayFetchGen = -1;
 
   final List<SongItem> _queue = [];
   int _currentIndex = -1;
@@ -821,6 +866,36 @@ class DwaniPlayerProvider extends ChangeNotifier {
     required bool forceRefresh,
     required Set<String> excludeClients,
   })? debugStreamResolver;
+
+  @visibleForTesting
+  Future<List<SongItem>> Function(String videoId)? debugRadioFetcher;
+
+  @visibleForTesting
+  static Duration computeEffectiveCrossfadeDuration({
+    required Duration trackDuration,
+    required bool automixEnabled,
+    required int crossfadeDurationSeconds,
+  }) {
+    if (!automixEnabled && crossfadeDurationSeconds <= 0) {
+      return Duration.zero;
+    }
+    final totalMs = trackDuration.inMilliseconds;
+    // Skip transitions on unknown or very short clips (< 15s).
+    if (totalMs < 15000) {
+      return Duration.zero;
+    }
+    if (automixEnabled) {
+      // Automix guarantees a smooth adaptive DJ-style blend even if manual crossfade is 0.
+      final adaptiveSec = (trackDuration.inSeconds / 30).round().clamp(4, 8);
+      final desiredSec = max(crossfadeDurationSeconds, adaptiveSec);
+      final maxMs = (totalMs / 4).floor();
+      final effectiveMs = min(desiredSec * 1000, maxMs);
+      return Duration(milliseconds: max(0, effectiveMs));
+    }
+    final maxMs = (totalMs / 3).floor();
+    final effectiveMs = min(crossfadeDurationSeconds * 1000, maxMs);
+    return Duration(milliseconds: max(0, effectiveMs));
+  }
 
   Stream<SongItem?> get onShakeSkipped => _shakeSkipController.stream;
 
@@ -996,6 +1071,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
   Color get dominantColor => _dominantColor;
   Duration? get sleepRemaining => _sleepRemaining;
   AudioStreamInfo? get activeStreamInfo => _activeStreamInfo;
+  bool get isCrossfading => _isCrossfading;
+  Duration get effectiveCrossfadeDuration => computeEffectiveCrossfadeDuration(
+        trackDuration: _duration,
+        automixEnabled: settings.automixEnabled,
+        crossfadeDurationSeconds: settings.crossfadeDurationSeconds,
+      );
   int? get androidAudioSessionId =>
       _justPlayer?.androidAudioSessionId ??
       DwaniAudioHandler.instance?.player.androidAudioSessionId;
@@ -1093,6 +1174,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> _pauseInternal() async {
+    _cancelCrossfade(stopOutgoing: true);
     if (!_isPlaying) return;
     if (_useJustAudio) {
       await _justPlayer?.pause();
@@ -1128,6 +1210,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> stopPlayback() async {
     _pausedByAudioFocus = false;
+    _cancelCrossfade(stopOutgoing: true);
     _isLoading = false;
     _isPlaying = false;
     _position = Duration.zero;
@@ -1179,143 +1262,389 @@ class DwaniPlayerProvider extends ChangeNotifier {
         handler.onStopRequested = stopPlayback;
       }
 
-      final player = handler?.player ??
-          ja.AudioPlayer(
-            audioLoadConfiguration: const ja.AudioLoadConfiguration(
-              androidLoadControl: ja.AndroidLoadControl(
-                minBufferDuration: Duration(seconds: 45),
-                maxBufferDuration: Duration(seconds: 90),
-                bufferForPlaybackDuration: Duration(milliseconds: 400),
-                bufferForPlaybackAfterRebufferDuration:
-                    Duration(milliseconds: 1200),
-                prioritizeTimeOverSizeThresholds: true,
-                backBufferDuration: Duration(seconds: 15),
-              ),
-              darwinLoadControl: ja.DarwinLoadControl(
-                automaticallyWaitsToMinimizeStalling: false,
-                preferredForwardBufferDuration: Duration(seconds: 30),
-              ),
-            ),
-          );
+      final player = handler?.player ?? _createJustAudioPlayer();
       _justPlayer = player;
       unawaited(player.setSkipSilenceEnabled(false));
       if (_volume != 1.0) {
         unawaited(player.setVolume(_volume));
       }
-
-      final initialSession = player.androidAudioSessionId;
-      if (initialSession != null && initialSession > 0) {
-        unawaited(AudioVisualizerService.instance.updateSessionId(initialSession));
-      }
-      _playerSubs.add(
-        player.androidAudioSessionIdStream.listen((sessionId) {
-          if (sessionId != null && sessionId > 0) {
-            unawaited(AudioVisualizerService.instance.updateSessionId(sessionId));
-          }
-        }),
-      );
-
-      _playerSubs.add(
-        player.playerStateStream.listen((state) {
-          _isPlaying = state.playing;
-          if (state.processingState == ja.ProcessingState.completed &&
-              _completedGen != _loadGeneration &&
-              !_isLoading) {
-            _completedGen = _loadGeneration;
-            unawaited(_handleTrackComplete());
-          }
-          notifyListeners();
-          _syncBackgroundNotification();
-        }),
-      );
-
-      _playerSubs.add(
-        player.positionStream.listen((pos) {
-          _position = pos;
-          notifyListeners();
-          unawaited(_syncHomeWidget());
-        }),
-      );
-
-      _playerSubs.add(
-        player.bufferedPositionStream.listen((buf) {
-          _bufferedPosition = buf;
-        }),
-      );
-
-      _playerSubs.add(
-        player.durationStream.listen((dur) {
-          if (dur != null && dur > Duration.zero) {
-            _duration = dur;
-            final song = currentSong;
-            if (song != null) {
-              DwaniAudioHandler.instance?.updateNowPlaying(song, duration: dur);
-            }
-            notifyListeners();
-            unawaited(_syncHomeWidget());
-          }
-        }),
-      );
-
-      _playerSubs.add(
-        player.playbackEventStream.listen(
-          (_) {},
-          onError: (Object e, StackTrace st) {
-            _onStreamPlaybackFailure(currentSong, _loadGeneration);
-          },
-        ),
-      );
+      _bindJustPlayerListeners(player);
     } else {
       final player = AudioPlayer();
       _fallbackPlayer = player;
       if (_volume != 1.0) {
         unawaited(player.setVolume(_volume));
       }
+      _bindFallbackPlayerListeners(player);
+    }
+  }
 
-      _playerSubs.add(
-        player.onPlayerStateChanged.listen(
-          (state) {
-            if (_disposed) return;
-            _isPlaying = state == PlayerState.playing;
+  ja.AudioPlayer _createJustAudioPlayer() {
+    return ja.AudioPlayer(
+      audioLoadConfiguration: const ja.AudioLoadConfiguration(
+        androidLoadControl: ja.AndroidLoadControl(
+          minBufferDuration: Duration(seconds: 45),
+          maxBufferDuration: Duration(seconds: 90),
+          bufferForPlaybackDuration: Duration(milliseconds: 250),
+          bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 750),
+          prioritizeTimeOverSizeThresholds: true,
+          backBufferDuration: Duration(seconds: 15),
+        ),
+        darwinLoadControl: ja.DarwinLoadControl(
+          automaticallyWaitsToMinimizeStalling: false,
+          preferredForwardBufferDuration: Duration(seconds: 20),
+        ),
+      ),
+    );
+  }
+
+  void _clearPlayerSubs() {
+    for (final sub in _playerSubs) {
+      sub.cancel();
+    }
+    _playerSubs.clear();
+  }
+
+  void _bindJustPlayerListeners(ja.AudioPlayer player) {
+    _clearPlayerSubs();
+    final initialSession = player.androidAudioSessionId;
+    if (initialSession != null && initialSession > 0) {
+      unawaited(AudioVisualizerService.instance.updateSessionId(initialSession));
+    }
+    _playerSubs.add(
+      player.androidAudioSessionIdStream.listen((sessionId) {
+        if (sessionId != null && sessionId > 0) {
+          unawaited(AudioVisualizerService.instance.updateSessionId(sessionId));
+        }
+      }),
+    );
+
+    _playerSubs.add(
+      player.playerStateStream.listen((state) {
+        _isPlaying = state.playing;
+        if (state.processingState == ja.ProcessingState.completed &&
+            _completedGen != _loadGeneration &&
+            !_isLoading) {
+          _completedGen = _loadGeneration;
+          unawaited(_handleTrackComplete());
+        }
+        notifyListeners();
+        _syncBackgroundNotification();
+      }),
+    );
+
+    _playerSubs.add(
+      player.positionStream.listen((pos) {
+        _position = pos;
+        _evaluatePlaybackTransitions(pos);
+        notifyListeners();
+        unawaited(_syncHomeWidget());
+      }),
+    );
+
+    _playerSubs.add(
+      player.bufferedPositionStream.listen((buf) {
+        _bufferedPosition = buf;
+      }),
+    );
+
+    _playerSubs.add(
+      player.durationStream.listen((dur) {
+        if (dur != null && dur > Duration.zero) {
+          _duration = dur;
+          final song = currentSong;
+          if (song != null) {
+            DwaniAudioHandler.instance?.updateNowPlaying(song, duration: dur);
+          }
+          notifyListeners();
+          unawaited(_syncHomeWidget());
+        }
+      }),
+    );
+
+    _playerSubs.add(
+      player.playbackEventStream.listen(
+        (_) {},
+        onError: (Object e, StackTrace st) {
+          _onStreamPlaybackFailure(currentSong, _loadGeneration);
+        },
+      ),
+    );
+  }
+
+  void _bindFallbackPlayerListeners(AudioPlayer player) {
+    _clearPlayerSubs();
+    _playerSubs.add(
+      player.onPlayerStateChanged.listen(
+        (state) {
+          if (_disposed) return;
+          _isPlaying = state == PlayerState.playing;
+          notifyListeners();
+          _syncBackgroundNotification();
+        },
+        onError: (Object _, StackTrace _) {},
+      ),
+    );
+
+    _playerSubs.add(
+      player.onPositionChanged.listen(
+        (pos) {
+          if (_disposed) return;
+          _position = pos;
+          _evaluatePlaybackTransitions(pos);
+          notifyListeners();
+        },
+        onError: (Object _, StackTrace _) {},
+      ),
+    );
+
+    _playerSubs.add(
+      player.onDurationChanged.listen(
+        (dur) {
+          if (_disposed) return;
+          if (dur > Duration.zero) {
+            _duration = dur;
             notifyListeners();
-            _syncBackgroundNotification();
-          },
-          onError: (Object _, StackTrace _) {},
-        ),
-      );
+          }
+        },
+        onError: (Object _, StackTrace _) {},
+      ),
+    );
 
-      _playerSubs.add(
-        player.onPositionChanged.listen(
-          (pos) {
-            if (_disposed) return;
-            _position = pos;
-            notifyListeners();
-          },
-          onError: (Object _, StackTrace _) {},
-        ),
-      );
+    _playerSubs.add(
+      player.onPlayerComplete.listen(
+        (_) => _onFallbackCompleteEvent(),
+        onError: (Object _, StackTrace _) {
+          _onStreamPlaybackFailure(currentSong, _loadGeneration);
+        },
+      ),
+    );
+  }
 
-      _playerSubs.add(
-        player.onDurationChanged.listen(
-          (dur) {
-            if (_disposed) return;
-            if (dur > Duration.zero) {
-              _duration = dur;
-              notifyListeners();
-            }
-          },
-          onError: (Object _, StackTrace _) {},
-        ),
-      );
+  void _evaluatePlaybackTransitions(Duration pos) {
+    if (_disposed ||
+        !_isPlaying ||
+        _isLoading ||
+        _isCrossfading ||
+        _duration < const Duration(seconds: 15)) {
+      return;
+    }
+    final remaining = _duration - pos;
+    if (remaining <= Duration.zero) return;
 
-      _playerSubs.add(
-        player.onPlayerComplete.listen(
-          (_) => _onFallbackCompleteEvent(),
-          onError: (Object _, StackTrace _) {
-            _onStreamPlaybackFailure(currentSong, _loadGeneration);
-          },
-        ),
+    // Prefetch similar tracks near the end of the queue when Autoplay is on
+    // so playback continues (and can crossfade) without a gap.
+    if (!hasNext &&
+        _repeatMode == DwaniRepeatMode.off &&
+        settings.autoplayEnabled &&
+        _autoplayFetchGen != _loadGeneration &&
+        currentSong != null &&
+        remaining <= const Duration(seconds: 20) &&
+        (debugStreamResolver == null || debugRadioFetcher != null)) {
+      _autoplayFetchGen = _loadGeneration;
+      unawaited(_appendRadioTracks(currentSong!.videoId));
+    }
+
+    if (_repeatMode == DwaniRepeatMode.one ||
+        _crossfadeTriggeredGen == _loadGeneration ||
+        !hasNext) {
+      return;
+    }
+    final fadeDur = effectiveCrossfadeDuration;
+    if (fadeDur > Duration.zero && remaining <= fadeDur) {
+      unawaited(_startCrossfadeToNext(fadeDur));
+    }
+  }
+
+  int? _resolveNextIndex() {
+    if (_queue.isEmpty) return null;
+    if (_shuffle && _queue.length > 1) {
+      final rng = Random();
+      int nextIdx;
+      do {
+        nextIdx = rng.nextInt(_queue.length);
+      } while (nextIdx == _currentIndex);
+      return nextIdx;
+    }
+    if (_currentIndex < _queue.length - 1) {
+      return _currentIndex + 1;
+    }
+    if (_repeatMode == DwaniRepeatMode.all) {
+      return 0;
+    }
+    return null;
+  }
+
+  ja.AudioPlayer _acquireIncomingJustPlayer({required ja.AudioPlayer exclude}) {
+    final handlerPlayer = DwaniAudioHandler.instance?.player;
+    if (handlerPlayer != null && handlerPlayer != exclude) {
+      return handlerPlayer;
+    }
+    return _createJustAudioPlayer();
+  }
+
+  void _disposeOutgoingPlayer({bool stopFirst = true}) {
+    final outJust = _outgoingJustPlayer;
+    _outgoingJustPlayer = null;
+    if (outJust != null) {
+      if (stopFirst) {
+        unawaited(outJust.stop().catchError((Object _) {}));
+      }
+      if (outJust != DwaniAudioHandler.instance?.player) {
+        unawaited(outJust.dispose().catchError((Object _) {}));
+      }
+    }
+    final outFallback = _outgoingFallbackPlayer;
+    _outgoingFallbackPlayer = null;
+    if (outFallback != null) {
+      if (stopFirst) {
+        unawaited(outFallback.stop().catchError((Object _) {}));
+      }
+      unawaited(outFallback.dispose().catchError((Object _) {}));
+    }
+  }
+
+  Future<void> _startCrossfadeToNext(Duration fadeDuration) async {
+    if (_disposed ||
+        _isCrossfading ||
+        _isLoading ||
+        !_isPlaying ||
+        _repeatMode == DwaniRepeatMode.one ||
+        _crossfadeTriggeredGen == _loadGeneration) {
+      return;
+    }
+    final nextIdx = _resolveNextIndex();
+    if (nextIdx == null) return;
+
+    _crossfadeTriggeredGen = _loadGeneration;
+    _isCrossfading = true;
+    _crossfadeFadeDuration = fadeDuration;
+    _crossfadeStarted = false;
+
+    _disposeOutgoingPlayer(stopFirst: true);
+
+    if (_useJustAudio) {
+      final outgoing = _justPlayer;
+      if (outgoing == null) {
+        _isCrossfading = false;
+        return;
+      }
+      _clearPlayerSubs();
+      _outgoingJustPlayer = outgoing;
+      final incoming = _acquireIncomingJustPlayer(exclude: outgoing);
+      await incoming.setVolume(0.0);
+      _justPlayer = incoming;
+      _bindJustPlayerListeners(incoming);
+    } else {
+      final outgoing = _fallbackPlayer;
+      if (outgoing == null) {
+        _isCrossfading = false;
+        return;
+      }
+      _clearPlayerSubs();
+      _outgoingFallbackPlayer = outgoing;
+      final incoming = AudioPlayer();
+      await incoming.setVolume(0.0);
+      _fallbackPlayer = incoming;
+      _bindFallbackPlayerListeners(incoming);
+    }
+
+    _currentIndex = nextIdx;
+    await _startCurrentTrack(isCrossfade: true);
+    if (_disposed) return;
+    if (_errorMessage != null && _isCrossfading) {
+      _cancelCrossfade(stopOutgoing: true);
+    }
+  }
+
+  void _beginCrossfadeRamp(int gen, Duration fadeDuration) {
+    if (_disposed ||
+        !_isCrossfading ||
+        _crossfadeStarted ||
+        gen != _loadGeneration) {
+      return;
+    }
+    _crossfadeStarted = true;
+    _crossfadeProgress = 0.0;
+    _crossfadeTimer?.cancel();
+
+    final totalMs = fadeDuration.inMilliseconds;
+    if (totalMs <= 0) {
+      _finishCrossfade();
+      return;
+    }
+
+    const tickMs = 50;
+    final startedAt = DateTime.now();
+    _applyCrossfadeVolumes(0.0);
+
+    _crossfadeTimer = Timer.periodic(
+      const Duration(milliseconds: tickMs),
+      (timer) {
+        if (_disposed || !_isCrossfading || gen != _loadGeneration) {
+          timer.cancel();
+          return;
+        }
+        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+        final t = (elapsedMs / totalMs).clamp(0.0, 1.0);
+        _crossfadeProgress = t;
+        if (t >= 1.0) {
+          timer.cancel();
+          _finishCrossfade();
+        } else {
+          _applyCrossfadeVolumes(t);
+        }
+      },
+    );
+  }
+
+  void _applyCrossfadeVolumes(double t) {
+    // Equal-power curve keeps perceived loudness steady across the overlap.
+    final inGain = sin(t * pi * 0.5) * _volume;
+    final outGain = cos(t * pi * 0.5) * _volume;
+    if (_useJustAudio) {
+      unawaited(_justPlayer?.setVolume(inGain).catchError((Object _) {}));
+      unawaited(
+        _outgoingJustPlayer?.setVolume(outGain).catchError((Object _) {}),
       );
+    } else {
+      unawaited(_fallbackPlayer?.setVolume(inGain).catchError((Object _) {}));
+      unawaited(
+        _outgoingFallbackPlayer?.setVolume(outGain).catchError((Object _) {}),
+      );
+    }
+  }
+
+  void _finishCrossfade() {
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    _isCrossfading = false;
+    _crossfadeStarted = false;
+    _crossfadeProgress = 0.0;
+    _disposeOutgoingPlayer(stopFirst: true);
+    if (_useJustAudio) {
+      unawaited(_justPlayer?.setVolume(_volume).catchError((Object _) {}));
+    } else {
+      unawaited(_fallbackPlayer?.setVolume(_volume).catchError((Object _) {}));
+    }
+    notifyListeners();
+  }
+
+  void _cancelCrossfade({bool stopOutgoing = true}) {
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    final wasCrossfading = _isCrossfading;
+    _isCrossfading = false;
+    _crossfadeStarted = false;
+    _crossfadeProgress = 0.0;
+    _disposeOutgoingPlayer(stopFirst: stopOutgoing);
+    if (_useJustAudio) {
+      unawaited(_justPlayer?.setVolume(_volume).catchError((Object _) {}));
+    } else {
+      unawaited(_fallbackPlayer?.setVolume(_volume).catchError((Object _) {}));
+    }
+    if (wasCrossfading) {
+      notifyListeners();
     }
   }
 
@@ -1347,12 +1676,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
       }
       if (hasNext) {
         await skipNext();
-      } else {
-        _isPlaying = false;
-        _position = Duration.zero;
-        notifyListeners();
-        _syncBackgroundNotification();
+        return;
       }
+      if (settings.autoplayEnabled && currentSong != null) {
+        final genBefore = _loadGeneration;
+        await _appendRadioTracks(currentSong!.videoId);
+        if (_disposed || _loadGeneration != genBefore) return;
+        if (hasNext) {
+          await skipNext();
+          return;
+        }
+      }
+      _isPlaying = false;
+      _position = Duration.zero;
+      notifyListeners();
+      _syncBackgroundNotification();
     } finally {
       _handlingCompletion = false;
     }
@@ -1379,7 +1717,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
           ..clear()
           ..add(song);
         _currentIndex = 0;
-        if (autoFetchRadio) {
+        if (autoFetchRadio && settings.autoplayEnabled) {
           _appendRadioTracks(song.videoId);
         }
       }
@@ -1422,10 +1760,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> _appendRadioTracks(String videoId) async {
     try {
-      final tracks = await YtMusicService.instance.getRadioQueue(
-        videoId,
-        countryCode: settings.countryCode,
-      );
+      final fetcher = debugRadioFetcher;
+      final tracks = fetcher != null
+          ? await fetcher(videoId)
+          : await YtMusicService.instance.getRadioQueue(
+              videoId,
+              countryCode: settings.countryCode,
+            );
       if (_disposed) return;
       final existingIds = _queue.map((s) => s.videoId).toSet();
       final fresh = tracks.where((t) => !existingIds.contains(t.videoId)).toList();
@@ -1475,6 +1816,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
       unawaited(_triggerStreamRecovery(song, gen));
       return;
     }
+    if (_isCrossfading) {
+      _cancelCrossfade(stopOutgoing: true);
+    }
     _isLoading = false;
     _isPlaying = false;
     final title = song?.title ?? 'track';
@@ -1485,16 +1829,23 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> _startCurrentTrack({
     bool isRecovery = false,
+    bool isCrossfade = false,
     Set<String> excludeClients = const {},
   }) async {
     final song = currentSong;
     if (song == null) return;
+
+    if (!isCrossfade) {
+      _cancelCrossfade(stopOutgoing: true);
+    }
 
     final gen = ++_loadGeneration;
     final metaGen = isRecovery ? null : ++_trackMetadataGen;
     if (!isRecovery) {
       _recoveryAttempts = 0;
       _failedClientsForTrack.clear();
+      _crossfadeTriggeredGen = -1;
+      _autoplayFetchGen = -1;
     }
     _activeStreamInfo = null;
     _inStreamSetup = true;
@@ -1539,25 +1890,26 @@ class DwaniPlayerProvider extends ChangeNotifier {
     try {
       await _ensurePlayerInitialized();
       if (_disposed || gen != _loadGeneration) return;
-      if (_useJustAudio) {
-        if (!kIsWeb &&
-            (defaultTargetPlatform == TargetPlatform.android ||
-                defaultTargetPlatform == TargetPlatform.iOS ||
-                defaultTargetPlatform == TargetPlatform.macOS)) {
-          WindowsAudioProxy.instance.invalidateAll();
-        }
-        await _justPlayer?.stop();
-      } else {
-        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
-          WindowsAudioProxy.instance.invalidateAll();
-        }
-        await _fallbackPlayer?.stop();
-      }
-      if (_disposed || gen != _loadGeneration) return;
-
       final offlinePath = DownloadService.instance.getLocalFilePath(song.videoId);
       final offlineEntry = DownloadService.instance.getEntry(song.videoId);
       if (offlinePath != null && offlineEntry != null) {
+        if (!isCrossfade) {
+          if (_useJustAudio) {
+            if (!kIsWeb &&
+                (defaultTargetPlatform == TargetPlatform.android ||
+                    defaultTargetPlatform == TargetPlatform.iOS ||
+                    defaultTargetPlatform == TargetPlatform.macOS)) {
+              WindowsAudioProxy.instance.invalidateAll();
+            }
+            await _justPlayer?.stop();
+          } else {
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+              WindowsAudioProxy.instance.invalidateAll();
+            }
+            await _fallbackPlayer?.stop();
+          }
+        }
+        if (_disposed || gen != _loadGeneration) return;
         if (_useJustAudio) {
           unawaited(_audioSession?.setActive(true));
           await _justPlayer!.setAudioSource(ja.AudioSource.file(offlinePath));
@@ -1566,9 +1918,15 @@ class DwaniPlayerProvider extends ChangeNotifier {
           _isLoading = false;
           notifyListeners();
           _syncBackgroundNotification();
+          if (isCrossfade) {
+            _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
+          }
           unawaited(
             _justPlayer!.play().catchError((Object _) {
               if (_disposed || gen != _loadGeneration) return;
+              if (_isCrossfading) {
+                _cancelCrossfade(stopOutgoing: true);
+              }
               _isLoading = false;
               _isPlaying = false;
               _errorMessage = 'Unable to play downloaded "${song.title}".';
@@ -1584,10 +1942,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
           _inStreamSetup = false;
           _isLoading = false;
           notifyListeners();
+          if (isCrossfade) {
+            _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
+          }
         }
         return;
       }
 
+      // Start resolving the stream URL in parallel with stopping the previous track.
       final resolver = debugStreamResolver ??
           (
             String vid, {
@@ -1617,12 +1979,33 @@ class DwaniPlayerProvider extends ChangeNotifier {
             );
           };
 
-      final info = await resolver(
+      final infoFuture = resolver(
         song.videoId,
         quality: settings.audioQuality,
         forceRefresh: isRecovery,
         excludeClients: excludeClients,
       );
+      infoFuture.ignore();
+
+      if (!isCrossfade) {
+        if (_useJustAudio) {
+          if (!kIsWeb &&
+              (defaultTargetPlatform == TargetPlatform.android ||
+                  defaultTargetPlatform == TargetPlatform.iOS ||
+                  defaultTargetPlatform == TargetPlatform.macOS)) {
+            WindowsAudioProxy.instance.invalidateAll();
+          }
+          await _justPlayer?.stop();
+        } else {
+          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+            WindowsAudioProxy.instance.invalidateAll();
+          }
+          await _fallbackPlayer?.stop();
+        }
+      }
+      if (_disposed || gen != _loadGeneration) return;
+
+      final info = await infoFuture;
       if (_disposed || gen != _loadGeneration) return;
       _activeStreamInfo = info;
 
@@ -1644,16 +2027,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
               allowHls: isRecovery,
             );
         final shouldProxyApple = isApple &&
-            !isHls &&
             info.clientTag != LosslessModuleService.clientTag &&
-            WindowsAudioProxy.instance.shouldProxy(info);
+            WindowsAudioProxy.instance.shouldProxy(
+              info,
+              allowHls: true,
+            );
         var proxied = false;
         if (shouldProxyAndroid || shouldProxyApple) {
           try {
             sourceUrl = await WindowsAudioProxy.instance.registerStream(
               info,
               patchEdts: false,
-              allowHls: isAndroid && isRecovery,
+              allowHls: isApple || (isAndroid && isRecovery),
+              hlsAsPlaylist: isApple,
+              dashAsHlsPlaylist: isApple,
+              preservePrevious: isCrossfade,
             );
             sourceHeaders = const {};
             proxied = true;
@@ -1666,7 +2054,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
                 'Accept-Encoding': 'identity',
               }
             : sourceHeaders;
-        final audioSource = (isHls && !proxied)
+        final isPlaylistUrl =
+            Uri.tryParse(sourceUrl)?.path.toLowerCase().endsWith('.m3u8') ==
+                true;
+        final audioSource = ((isHls && !proxied) || isPlaylistUrl)
             ? ja.HlsAudioSource(
                 Uri.parse(sourceUrl),
                 headers: effectiveHeaders.isEmpty ? null : effectiveHeaders,
@@ -1681,6 +2072,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
         _isLoading = false;
         notifyListeners();
         _syncBackgroundNotification();
+        if (isCrossfade) {
+          _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
+        }
         unawaited(
           _justPlayer!.play().catchError((Object _) {
             _onStreamPlaybackFailure(song, gen);
@@ -1697,6 +2091,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
                 info,
                 patchEdts: info.clientTag != LosslessModuleService.clientTag,
                 allowHls: true,
+                preservePrevious: isCrossfade,
               )
             : info.url;
         if (_disposed || gen != _loadGeneration) return;
@@ -1712,11 +2107,17 @@ class DwaniPlayerProvider extends ChangeNotifier {
         if (_disposed || gen != _loadGeneration) return;
         _isLoading = false;
         notifyListeners();
+        if (isCrossfade) {
+          _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
+        }
         unawaited(_prewarmNextTrack(_trackMetadataGen));
       }
     } catch (e) {
       if (_disposed || gen != _loadGeneration) return;
       _inStreamSetup = false;
+      if (isCrossfade) {
+        _cancelCrossfade(stopOutgoing: true);
+      }
       if (_canRecoverTrack(song)) {
         await _triggerStreamRecovery(song, gen);
         return;
@@ -1791,10 +2192,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
         song,
         countryCode: settings.countryCode,
         provider: settings.animatedCoverProvider,
-        preferVertical: settings.fullCoverArtEnabled ||
-            settings.canvasFullCoverEnabled ||
-            settings.animatedCoverProvider ==
-                AnimatedCoverProviderPreference.spotifyCanvas,
+        preferVertical:
+            settings.fullCoverArtEnabled || settings.canvasFullCoverEnabled,
       );
       if (_disposed ||
           metaGen != _trackMetadataGen ||
@@ -1954,6 +2353,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     if (currentSong == null) return;
     _pausedByAudioFocus = false;
     if (_isPlaying) {
+      _cancelCrossfade(stopOutgoing: true);
       if (_useJustAudio) {
         await _justPlayer?.pause();
       } else {
@@ -1981,6 +2381,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> seekTo(Duration target) async {
+    if (_isCrossfading) {
+      _cancelCrossfade(stopOutgoing: true);
+    }
+    if (_duration > Duration.zero &&
+        (_duration - target) > effectiveCrossfadeDuration) {
+      _crossfadeTriggeredGen = -1;
+    }
     if (_useJustAudio) {
       await _justPlayer?.seek(target);
     } else {
@@ -1997,7 +2404,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
     if ((clamped - _volume).abs() < 0.005) return;
     _volume = clamped;
     notifyListeners();
-    if (_useJustAudio) {
+    if (_isCrossfading && _crossfadeStarted) {
+      _applyCrossfadeVolumes(_crossfadeProgress);
+    } else if (_useJustAudio) {
       await _justPlayer?.setVolume(_volume);
     } else {
       await _fallbackPlayer?.setVolume(_volume);
@@ -2005,25 +2414,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> skipNext() async {
-    if (_queue.isEmpty) return;
-    if (_shuffle && _queue.length > 1) {
-      int nextIdx;
-      final rng = Random();
-      do {
-        nextIdx = rng.nextInt(_queue.length);
-      } while (nextIdx == _currentIndex);
-      _currentIndex = nextIdx;
-      await _startCurrentTrack();
-      return;
-    }
-
-    if (_currentIndex < _queue.length - 1) {
-      _currentIndex++;
-      await _startCurrentTrack();
-    } else if (_repeatMode == DwaniRepeatMode.all) {
-      _currentIndex = 0;
-      await _startCurrentTrack();
-    }
+    final nextIdx = _resolveNextIndex();
+    if (nextIdx == null) return;
+    _currentIndex = nextIdx;
+    await _startCurrentTrack();
   }
 
   Future<void> skipPrevious() async {
@@ -2073,6 +2467,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
     notifyListeners();
     _syncQueueToHandler();
     _syncBackgroundNotification();
+    if (_queue.length == _currentIndex + 2) {
+      unawaited(_prewarmNextTrack(_trackMetadataGen));
+    }
   }
 
   void removeFromQueue(int index) {
@@ -2127,6 +2524,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _sleepTimer = Timer(duration, () async {
       _sleepRemaining = null;
       _sleepTicker?.cancel();
+      _cancelCrossfade(stopOutgoing: true);
       if (_useJustAudio) {
         await _justPlayer?.pause();
       } else {
@@ -2162,508 +2560,16 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _loadGeneration++;
     _sleepTimer?.cancel();
     _sleepTicker?.cancel();
-    for (final sub in _playerSubs) {
-      sub.cancel();
-    }
-    _playerSubs.clear();
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    _isCrossfading = false;
+    _clearPlayerSubs();
+    _disposeOutgoingPlayer(stopFirst: false);
     if (_justPlayer != null &&
         _justPlayer != DwaniAudioHandler.instance?.player) {
       _justPlayer?.dispose();
     }
     _fallbackPlayer?.dispose();
-    super.dispose();
-  }
-}
-
-// ==================== SPOTIFY WEB PROVIDER ====================
-
-class DwaniSpotifyProvider extends ChangeNotifier {
-  static const _keyAccessToken = 'dwani_spotify_access_token';
-  static const _keyTokenExpiryMs = 'dwani_spotify_token_expiry_ms';
-  static const _keySpDcCookie = 'dwani_spotify_sp_dc_cookie';
-  static const _keySpDcToken = 'dwani_spotify_sp_dc_access_token';
-  static const _keySpDcTokenExpiryMs = 'dwani_spotify_sp_dc_token_expiry_ms';
-  static const _keyProfile = 'dwani_spotify_profile';
-
-  String? _accessToken;
-  int _tokenExpiryMs = 0;
-  String _spDcCookie = '';
-  String? _spDcAccessToken;
-  int _spDcTokenExpiryMs = 0;
-  SpotifyUserProfile? _profile;
-
-  bool _isAuthorizing = false;
-  bool _isLoadingLibrary = false;
-  bool _isSearching = false;
-  bool _isPreparingQueue = false;
-  int _queuePrepGen = 0;
-
-  List<SpotifyPlaylistItem> _playlists = [];
-  List<SpotifyTrackItem> _savedTracks = [];
-  List<SpotifyTrackItem> _searchResults = [];
-  String? _errorMessage;
-
-  bool _disposed = false;
-
-  @visibleForTesting
-  Future<List<SongItem>> Function(String query)? debugDwaniSearcher;
-
-  String get spDcCookie => _spDcCookie;
-  bool get hasSpDcCookie => _spDcCookie.trim().isNotEmpty;
-  bool get hasValidToken =>
-      _accessToken != null &&
-      _accessToken!.isNotEmpty &&
-      (_tokenExpiryMs == 0 ||
-          DateTime.now().millisecondsSinceEpoch < _tokenExpiryMs - 30000);
-  bool get hasValidSpDcToken =>
-      _spDcAccessToken != null &&
-      _spDcAccessToken!.isNotEmpty &&
-      (_spDcTokenExpiryMs == 0 ||
-          DateTime.now().millisecondsSinceEpoch < _spDcTokenExpiryMs - 30000);
-  String? get _activeWebToken => hasValidToken
-      ? _accessToken
-      : (hasValidSpDcToken ? _spDcAccessToken : null);
-  bool get isSignedIn => hasValidToken || hasValidSpDcToken;
-  SpotifyUserProfile? get profile => _profile;
-
-  bool get isAuthorizing => _isAuthorizing;
-  bool get isLoadingLibrary => _isLoadingLibrary;
-  bool get isSearching => _isSearching;
-  bool get isPreparingQueue => _isPreparingQueue;
-
-  List<SpotifyPlaylistItem> get playlists => _playlists;
-  List<SpotifyTrackItem> get savedTracks => _savedTracks;
-  List<SpotifyTrackItem> get searchResults => _searchResults;
-  String? get errorMessage => _errorMessage;
-
-  @override
-  void notifyListeners() {
-    if (!_disposed) {
-      super.notifyListeners();
-    }
-  }
-
-  Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    _accessToken = prefs.getString(_keyAccessToken);
-    _tokenExpiryMs = prefs.getInt(_keyTokenExpiryMs) ?? 0;
-
-    final savedCookie = prefs.getString(_keySpDcCookie);
-    if (savedCookie == null) {
-      _spDcCookie = SpotifyService.defaultSpDcCookie;
-      await prefs.setString(_keySpDcCookie, _spDcCookie);
-    } else {
-      _spDcCookie = SpotifyService.normalizeSpDcCookie(savedCookie);
-    }
-    _spDcAccessToken = prefs.getString(_keySpDcToken);
-    _spDcTokenExpiryMs = prefs.getInt(_keySpDcTokenExpiryMs) ?? 0;
-
-    final rawProfile = prefs.getString(_keyProfile);
-    if (rawProfile != null && rawProfile.isNotEmpty) {
-      try {
-        _profile = SpotifyUserProfile.fromJson(
-          jsonDecode(rawProfile) as Map<String, dynamic>,
-        );
-      } catch (_) {}
-    }
-
-    if (!hasValidToken && _accessToken != null) {
-      _accessToken = null;
-      _tokenExpiryMs = 0;
-    }
-    if (!hasValidSpDcToken && _spDcAccessToken != null) {
-      _spDcAccessToken = null;
-      _spDcTokenExpiryMs = 0;
-    }
-
-    SpotifyService.instance.setSpDcCookie(_spDcCookie);
-    SpotifyService.instance.setOAuthAccessToken(_accessToken);
-
-    notifyListeners();
-
-    if (isSignedIn) {
-      unawaited(refreshWebLibrary());
-    }
-  }
-
-  Future<void> saveSpDcCookie(String rawCookie) async {
-    final prefs = await SharedPreferences.getInstance();
-    final normalized = SpotifyService.normalizeSpDcCookie(rawCookie);
-    final changed = normalized != _spDcCookie;
-    _spDcCookie = normalized;
-    SpotifyService.instance.setSpDcCookie(_spDcCookie);
-    await prefs.setString(_keySpDcCookie, _spDcCookie);
-    if (changed) {
-      _spDcAccessToken = null;
-      _spDcTokenExpiryMs = 0;
-      await prefs.remove(_keySpDcToken);
-      await prefs.remove(_keySpDcTokenExpiryMs);
-    }
-    _errorMessage = null;
-    notifyListeners();
-  }
-
-  Future<bool> authenticateWithSpDc({bool refreshLibrary = true}) async {
-    if (!hasSpDcCookie) {
-      _errorMessage = 'Enter your Spotify sp_dc cookie first.';
-      notifyListeners();
-      return false;
-    }
-
-    _isAuthorizing = true;
-    _errorMessage = null;
-    notifyListeners();
-
-    try {
-      final tok = await SpotifyService.instance.fetchWebPlayerTokenFromSpDc(
-        spDcCookie: _spDcCookie,
-        forceRefresh: true,
-      );
-      if (tok == null || tok.accessToken.isEmpty) {
-        _errorMessage =
-            'Could not exchange sp_dc cookie for a Spotify Web Player token. Update sp_dc in settings.';
-        return false;
-      }
-
-      _spDcAccessToken = tok.accessToken;
-      _spDcTokenExpiryMs = tok.expirationTimestampMs;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keySpDcToken, _spDcAccessToken!);
-      await prefs.setInt(_keySpDcTokenExpiryMs, _spDcTokenExpiryMs);
-      if (refreshLibrary) {
-        await refreshWebLibrary();
-      }
-      return true;
-    } finally {
-      _isAuthorizing = false;
-      notifyListeners();
-    }
-  }
-
-  Future<void> signOut() async {
-    _accessToken = null;
-    _tokenExpiryMs = 0;
-    _spDcAccessToken = null;
-    _spDcTokenExpiryMs = 0;
-    _profile = null;
-    _playlists = [];
-    _savedTracks = [];
-    _searchResults = [];
-    _errorMessage = null;
-    SpotifyService.instance.setOAuthAccessToken(null);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_keyAccessToken);
-    await prefs.remove(_keyTokenExpiryMs);
-    await prefs.remove(_keySpDcToken);
-    await prefs.remove(_keySpDcTokenExpiryMs);
-    await prefs.remove(_keyProfile);
-    notifyListeners();
-  }
-
-  Future<String?> _ensureWebToken() async {
-    final existing = _activeWebToken;
-    if (existing != null && existing.isNotEmpty) return existing;
-    if (hasSpDcCookie) {
-      final tok = await SpotifyService.instance.fetchWebPlayerTokenFromSpDc(
-        spDcCookie: _spDcCookie,
-      );
-      if (tok != null && tok.accessToken.isNotEmpty) {
-        _spDcAccessToken = tok.accessToken;
-        _spDcTokenExpiryMs = tok.expirationTimestampMs;
-        return _spDcAccessToken;
-      }
-    }
-    return null;
-  }
-
-  Future<void> refreshWebLibrary() async {
-    final token = await _ensureWebToken();
-    if (token == null || token.isEmpty) return;
-
-    _isLoadingLibrary = true;
-    _errorMessage = null;
-    notifyListeners();
-
-    try {
-      final results = await Future.wait([
-        SpotifyService.instance.fetchCurrentUser(token),
-        SpotifyService.instance.fetchUserPlaylists(token),
-        SpotifyService.instance.fetchSavedTracks(token),
-      ]);
-      if (_disposed) return;
-      _profile = results[0] as SpotifyUserProfile;
-      _playlists = results[1] as List<SpotifyPlaylistItem>;
-      _savedTracks = results[2] as List<SpotifyTrackItem>;
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyProfile, jsonEncode(_profile!.toJson()));
-    } on SpotifyAuthExpiredException {
-      _accessToken = null;
-      _tokenExpiryMs = 0;
-      _spDcAccessToken = null;
-      _spDcTokenExpiryMs = 0;
-      _errorMessage = 'Spotify session expired. Please sign in again.';
-    } catch (e) {
-      _errorMessage = 'Could not load Spotify library: $e';
-    } finally {
-      _isLoadingLibrary = false;
-      notifyListeners();
-    }
-  }
-
-  Future<List<SpotifyTrackItem>> fetchPlaylistTracks(String playlistId) async {
-    final token = await _ensureWebToken();
-    if (token == null || token.isEmpty) {
-      return const [];
-    }
-    try {
-      return await SpotifyService.instance.fetchPlaylistTracks(
-        token,
-        playlistId,
-      );
-    } on SpotifyAuthExpiredException {
-      _accessToken = null;
-      _tokenExpiryMs = 0;
-      _spDcAccessToken = null;
-      _spDcTokenExpiryMs = 0;
-      _errorMessage = 'Spotify session expired. Please sign in again.';
-      notifyListeners();
-      return const [];
-    } catch (e) {
-      _errorMessage = 'Unable to load playlist tracks: $e';
-      notifyListeners();
-      return const [];
-    }
-  }
-
-  Future<void> searchTracks(String query) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) {
-      _searchResults = [];
-      notifyListeners();
-      return;
-    }
-    final token = await _ensureWebToken();
-    if (token == null || token.isEmpty) {
-      _errorMessage = 'Sign in with Spotify or configure sp_dc to search the Spotify catalog.';
-      notifyListeners();
-      return;
-    }
-
-    _isSearching = true;
-    _errorMessage = null;
-    notifyListeners();
-
-    try {
-      _searchResults = await SpotifyService.instance.searchTracks(
-        token,
-        trimmed,
-      );
-    } on SpotifyAuthExpiredException {
-      _accessToken = null;
-      _tokenExpiryMs = 0;
-      _spDcAccessToken = null;
-      _spDcTokenExpiryMs = 0;
-      _errorMessage = 'Spotify session expired. Please sign in again.';
-    } catch (e) {
-      _errorMessage = 'Spotify search failed: $e';
-    } finally {
-      _isSearching = false;
-      notifyListeners();
-    }
-  }
-
-  Future<SongItem?> resolveTrackForDwani(
-    SpotifyTrackItem track, {
-    String countryCode = 'IN',
-  }) async {
-    final query = track.searchQuery;
-    if (query.isEmpty) return null;
-
-    try {
-      final candidates = debugDwaniSearcher != null
-          ? await debugDwaniSearcher!(query)
-          : (await YtMusicService.instance.search(
-              query,
-              filter: SearchFilter.songs,
-              countryCode: countryCode,
-            ))
-              .songs;
-      if (candidates.isEmpty) return null;
-
-      final best = candidates.first;
-      return best.thumbnailUrl.isNotEmpty || track.imageUrl.isEmpty
-          ? best
-          : SongItem(
-              videoId: best.videoId,
-              title: best.title,
-              artists: best.artists,
-              album: best.album,
-              durationSeconds: best.durationSeconds,
-              durationText: best.durationText,
-              thumbnailUrl: track.imageUrl,
-              isExplicit: best.isExplicit,
-              views: best.views,
-            );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<SongItem?> playTrackInDwani(
-    SpotifyTrackItem track,
-    DwaniPlayerProvider dwaniPlayer, {
-    String countryCode = 'IN',
-  }) async {
-    final resolved = await resolveTrackForDwani(
-      track,
-      countryCode: countryCode,
-    );
-    if (resolved == null) {
-      _errorMessage = 'No matching stream found in Dwani for "${track.title}".';
-      notifyListeners();
-      return null;
-    }
-    await dwaniPlayer.playSong(resolved);
-    return resolved;
-  }
-
-  Future<int> playTracksInDwani(
-    List<SpotifyTrackItem> tracks,
-    DwaniPlayerProvider dwaniPlayer, {
-    int startIndex = 0,
-    bool shuffle = false,
-    String countryCode = 'IN',
-  }) async {
-    if (tracks.isEmpty) return 0;
-
-    final gen = ++_queuePrepGen;
-    _isPreparingQueue = true;
-    _errorMessage = null;
-    notifyListeners();
-
-    final ordered = <SpotifyTrackItem>[];
-    if (shuffle) {
-      ordered.addAll(tracks);
-      ordered.shuffle(Random());
-    } else {
-      final safeStart = startIndex.clamp(0, tracks.length - 1);
-      ordered.addAll(tracks.sublist(safeStart));
-      ordered.addAll(tracks.sublist(0, safeStart));
-    }
-
-    final limited = ordered.take(30).toList();
-    SongItem? firstSong;
-    int firstIdx = -1;
-
-    try {
-      for (int i = 0; i < limited.length; i++) {
-        if (_disposed || gen != _queuePrepGen) return 0;
-        final resolved = await resolveTrackForDwani(
-          limited[i],
-          countryCode: countryCode,
-        );
-        if (resolved != null) {
-          firstSong = resolved;
-          firstIdx = i;
-          break;
-        }
-      }
-
-      if (firstSong == null) {
-        _errorMessage = 'Could not find playable streams for these Spotify tracks.';
-        return 0;
-      }
-
-      if (_disposed || gen != _queuePrepGen) return 0;
-      await dwaniPlayer.playSong(
-        firstSong,
-        newQueue: [firstSong],
-        autoFetchRadio: false,
-      );
-
-      int queuedCount = 1;
-      final remaining = limited.sublist(firstIdx + 1);
-      for (int i = 0; i < remaining.length; i += 3) {
-        if (_disposed || gen != _queuePrepGen) break;
-        if (!dwaniPlayer.queue.any((s) => s.videoId == firstSong!.videoId)) {
-          break;
-        }
-        final batch = remaining.sublist(i, min(i + 3, remaining.length));
-        final resolvedBatch = await Future.wait(
-          batch.map(
-            (t) => resolveTrackForDwani(t, countryCode: countryCode),
-          ),
-        );
-        if (_disposed || gen != _queuePrepGen) break;
-        for (final song in resolvedBatch) {
-          if (song == null) continue;
-          if (!dwaniPlayer.queue.any((s) => s.videoId == song.videoId)) {
-            dwaniPlayer.addToQueue(song);
-            queuedCount++;
-          }
-        }
-      }
-      return queuedCount;
-    } finally {
-      if (gen == _queuePrepGen) {
-        _isPreparingQueue = false;
-        notifyListeners();
-      }
-    }
-  }
-
-  Future<int> playPlaylistInDwani(
-    String playlistId,
-    DwaniPlayerProvider dwaniPlayer, {
-    bool shuffle = false,
-    String countryCode = 'IN',
-  }) async {
-    final tracks = await fetchPlaylistTracks(playlistId);
-    if (tracks.isEmpty) {
-      _errorMessage = 'No tracks found in this Spotify playlist.';
-      notifyListeners();
-      return 0;
-    }
-    return playTracksInDwani(
-      tracks,
-      dwaniPlayer,
-      shuffle: shuffle,
-      countryCode: countryCode,
-    );
-  }
-
-  Future<int> playLikedSongsInDwani(
-    DwaniPlayerProvider dwaniPlayer, {
-    int startIndex = 0,
-    bool shuffle = false,
-    String countryCode = 'IN',
-  }) async {
-    if (_savedTracks.isEmpty && isSignedIn) {
-      await refreshWebLibrary();
-    }
-    if (_savedTracks.isEmpty) {
-      _errorMessage = 'No Spotify Liked Songs loaded yet.';
-      notifyListeners();
-      return 0;
-    }
-    return playTracksInDwani(
-      _savedTracks,
-      dwaniPlayer,
-      startIndex: startIndex,
-      shuffle: shuffle,
-      countryCode: countryCode,
-    );
-  }
-
-  void clearError() {
-    _errorMessage = null;
-    notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
     super.dispose();
   }
 }
@@ -3012,6 +2918,572 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
     }
     if (_likedTracks.isEmpty) {
       _errorMessage = 'No JioSaavn Liked Songs loaded yet.';
+      notifyListeners();
+      return 0;
+    }
+    return playTracksInDwani(
+      _likedTracks,
+      dwaniPlayer,
+      startIndex: startIndex,
+      shuffle: shuffle,
+      countryCode: countryCode,
+    );
+  }
+
+  void clearError() {
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+// ==================== SPOTIFY ACCOUNT PROVIDER ====================
+
+class DwaniSpotifyProvider extends ChangeNotifier {
+  static const _keyAccessToken = 'dwani_spotify_access_token';
+  static const _keyRefreshToken = 'dwani_spotify_refresh_token';
+  static const _keyExpiresAtMs = 'dwani_spotify_expires_at_ms';
+  static const _keyProfile = 'dwani_spotify_profile';
+  static const _keyClientId = 'dwani_spotify_client_id';
+
+  String _clientId = SpotifyService.defaultClientId;
+  String? _accessToken;
+  String? _refreshToken;
+  int _expiresAtMs = 0;
+  SpotifyUserProfile? _profile;
+
+  bool _isAuthorizing = false;
+  bool _isLoadingLibrary = false;
+  bool _isSearching = false;
+  bool _isPreparingQueue = false;
+  int _queuePrepGen = 0;
+
+  List<SpotifyPlaylistItem> _playlists = [];
+  List<SpotifyTrackItem> _likedTracks = [];
+  List<SpotifyTrackItem> _searchResults = [];
+  String? _errorMessage;
+
+  bool _disposed = false;
+
+  @visibleForTesting
+  Future<List<SongItem>> Function(String query)? debugDwaniSearcher;
+
+  String get clientId => _clientId;
+  String get redirectUri => SpotifyService.defaultRedirectUri;
+  bool get isSignedIn => _accessToken != null && _accessToken!.isNotEmpty;
+  SpotifyUserProfile? get profile => _profile;
+  bool get isAuthorizing => _isAuthorizing;
+  bool get isLoadingLibrary => _isLoadingLibrary;
+  bool get isSearching => _isSearching;
+  bool get isPreparingQueue => _isPreparingQueue;
+
+  List<SpotifyPlaylistItem> get playlists => _playlists;
+  List<SpotifyTrackItem> get likedTracks => _likedTracks;
+  List<SpotifyTrackItem> get searchResults => _searchResults;
+  String? get errorMessage => _errorMessage;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedClientId = (prefs.getString(_keyClientId) ?? '').trim();
+    _clientId = savedClientId.isNotEmpty
+        ? savedClientId
+        : SpotifyService.defaultClientId;
+
+    final savedToken = (prefs.getString(_keyAccessToken) ?? '').trim();
+    _accessToken = savedToken.isNotEmpty ? savedToken : null;
+
+    final savedRefresh = (prefs.getString(_keyRefreshToken) ?? '').trim();
+    _refreshToken = savedRefresh.isNotEmpty ? savedRefresh : null;
+    _expiresAtMs = prefs.getInt(_keyExpiresAtMs) ?? 0;
+
+    final rawProfile = prefs.getString(_keyProfile);
+    if (rawProfile != null && rawProfile.isNotEmpty) {
+      try {
+        _profile = SpotifyUserProfile.fromJson(
+          jsonDecode(rawProfile) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+
+    notifyListeners();
+
+    if (isSignedIn) {
+      unawaited(refreshLibrary());
+    }
+  }
+
+  Future<void> setClientId(String clientId) async {
+    final normalized = clientId.trim();
+    _clientId =
+        normalized.isNotEmpty ? normalized : SpotifyService.defaultClientId;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyClientId, _clientId);
+    notifyListeners();
+  }
+
+  Future<void> _saveTokenSet(
+    SpotifyTokenSet tokenSet, {
+    bool clearMissingRefreshToken = false,
+  }) async {
+    _accessToken = tokenSet.accessToken;
+    if (tokenSet.refreshToken != null && tokenSet.refreshToken!.isNotEmpty) {
+      _refreshToken = tokenSet.refreshToken;
+    } else if (clearMissingRefreshToken) {
+      _refreshToken = null;
+    }
+    _expiresAtMs = tokenSet.expiresAtMs;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAccessToken, _accessToken!);
+    if (_refreshToken != null && _refreshToken!.isNotEmpty) {
+      await prefs.setString(_keyRefreshToken, _refreshToken!);
+    } else {
+      await prefs.remove(_keyRefreshToken);
+    }
+    await prefs.setInt(_keyExpiresAtMs, _expiresAtMs);
+  }
+
+  Future<void> _clearSessionPrefs() async {
+    _accessToken = null;
+    _refreshToken = null;
+    _expiresAtMs = 0;
+    _profile = null;
+    _playlists = [];
+    _likedTracks = [];
+    _searchResults = [];
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyAccessToken);
+    await prefs.remove(_keyRefreshToken);
+    await prefs.remove(_keyExpiresAtMs);
+    await prefs.remove(_keyProfile);
+  }
+
+  Future<T> _withValidAccessToken<T>(
+    Future<T> Function(String token) fn,
+  ) async {
+    var token = _accessToken;
+    if (token == null || token.isEmpty) {
+      throw const SpotifyAuthExpiredException();
+    }
+
+    final currentSet = SpotifyTokenSet(
+      accessToken: token,
+      refreshToken: _refreshToken,
+      expiresAtMs: _expiresAtMs,
+    );
+    if (currentSet.isExpiredOrNearExpiry &&
+        _refreshToken != null &&
+        _refreshToken!.isNotEmpty) {
+      try {
+        final refreshed = await SpotifyService.instance.refreshAccessToken(
+          refreshToken: _refreshToken!,
+          clientId: _clientId,
+        );
+        await _saveTokenSet(refreshed);
+        token = refreshed.accessToken;
+      } on SpotifyAuthExpiredException {
+        await _clearSessionPrefs();
+        rethrow;
+      }
+    }
+
+    try {
+      return await fn(token);
+    } on SpotifyAuthExpiredException {
+      final refresh = _refreshToken;
+      if (refresh == null || refresh.isEmpty) {
+        await _clearSessionPrefs();
+        rethrow;
+      }
+      try {
+        final refreshed = await SpotifyService.instance.refreshAccessToken(
+          refreshToken: refresh,
+          clientId: _clientId,
+        );
+        await _saveTokenSet(refreshed);
+        return await fn(refreshed.accessToken);
+      } on SpotifyAuthExpiredException {
+        await _clearSessionPrefs();
+        rethrow;
+      }
+    }
+  }
+
+  Future<bool> completeOAuthLogin({
+    required String code,
+    required String codeVerifier,
+    String? clientId,
+    String? redirectUri,
+  }) async {
+    final activeClientId = (clientId ?? _clientId).trim();
+    final effectiveClientId = activeClientId.isNotEmpty
+        ? activeClientId
+        : SpotifyService.defaultClientId;
+    final effectiveRedirect =
+        (redirectUri ?? SpotifyService.defaultRedirectUri).trim();
+
+    _isAuthorizing = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final tokenSet = await SpotifyService.instance.exchangeCodeForToken(
+        code: code,
+        codeVerifier: codeVerifier,
+        clientId: effectiveClientId,
+        redirectUri: effectiveRedirect,
+      );
+      if (_disposed) return false;
+
+      _clientId = effectiveClientId;
+      final user =
+          await SpotifyService.instance.fetchCurrentUser(tokenSet.accessToken);
+      if (_disposed) return false;
+
+      _profile = user;
+      await _saveTokenSet(tokenSet, clearMissingRefreshToken: true);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyClientId, _clientId);
+      await prefs.setString(_keyProfile, jsonEncode(user.toJson()));
+
+      notifyListeners();
+      await refreshLibrary();
+      return true;
+    } on SpotifyAuthExpiredException catch (e) {
+      _errorMessage = e.message;
+      return false;
+    } catch (e) {
+      _errorMessage = 'Could not complete Spotify sign-in: $e';
+      return false;
+    } finally {
+      _isAuthorizing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> signInWithAccessToken(String rawToken) async {
+    var token = rawToken.trim();
+    if (token.toLowerCase().startsWith('bearer ')) {
+      token = token.substring(7).trim();
+    }
+    if (token.isEmpty) {
+      _errorMessage = 'Please provide a valid Spotify OAuth access token.';
+      notifyListeners();
+      return false;
+    }
+
+    _isAuthorizing = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final user = await SpotifyService.instance.fetchCurrentUser(token);
+      if (_disposed) return false;
+
+      _profile = user;
+      await _saveTokenSet(
+        SpotifyTokenSet(accessToken: token),
+        clearMissingRefreshToken: true,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyProfile, jsonEncode(user.toJson()));
+
+      notifyListeners();
+      await refreshLibrary();
+      return true;
+    } on SpotifyAuthExpiredException catch (e) {
+      _errorMessage = e.message;
+      return false;
+    } catch (e) {
+      _errorMessage = 'Could not verify Spotify token: $e';
+      return false;
+    } finally {
+      _isAuthorizing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> signOut() async {
+    _errorMessage = null;
+    await _clearSessionPrefs();
+    notifyListeners();
+  }
+
+  Future<void> refreshLibrary() async {
+    if (!isSignedIn) return;
+
+    _isLoadingLibrary = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final results = await _withValidAccessToken(
+        (token) => Future.wait([
+          SpotifyService.instance.fetchCurrentUser(token),
+          SpotifyService.instance.fetchUserPlaylists(token),
+          SpotifyService.instance.fetchSavedTracks(token),
+        ]),
+      );
+      if (_disposed) return;
+
+      _profile = results[0] as SpotifyUserProfile;
+      _playlists = results[1] as List<SpotifyPlaylistItem>;
+      _likedTracks = results[2] as List<SpotifyTrackItem>;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keyProfile, jsonEncode(_profile!.toJson()));
+    } on SpotifyAuthExpiredException catch (e) {
+      _errorMessage = e.message;
+    } catch (e) {
+      _errorMessage = 'Could not load Spotify library: $e';
+    } finally {
+      _isLoadingLibrary = false;
+      notifyListeners();
+    }
+  }
+
+  Future<List<SpotifyTrackItem>> fetchPlaylistTracks(
+    SpotifyPlaylistItem playlist,
+  ) async {
+    if (!isSignedIn) return const [];
+    try {
+      return await _withValidAccessToken(
+        (token) => SpotifyService.instance.fetchPlaylistTracks(
+          token,
+          playlist.id,
+        ),
+      );
+    } on SpotifyAuthExpiredException catch (e) {
+      _errorMessage = e.message;
+      notifyListeners();
+      return const [];
+    } catch (e) {
+      _errorMessage = 'Unable to load playlist tracks: $e';
+      notifyListeners();
+      return const [];
+    }
+  }
+
+  Future<List<SpotifyTrackItem>> searchTracks(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      _searchResults = [];
+      notifyListeners();
+      return const [];
+    }
+    if (!isSignedIn) {
+      _errorMessage = 'Sign in with Spotify to search Spotify tracks.';
+      notifyListeners();
+      return const [];
+    }
+
+    _isSearching = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final results = await _withValidAccessToken(
+        (token) => SpotifyService.instance.searchTracks(token, trimmed),
+      );
+      if (_disposed) return const [];
+      _searchResults = results;
+      return results;
+    } on SpotifyAuthExpiredException catch (e) {
+      _errorMessage = e.message;
+      return const [];
+    } catch (e) {
+      _errorMessage = 'Spotify search failed: $e';
+      return const [];
+    } finally {
+      _isSearching = false;
+      notifyListeners();
+    }
+  }
+
+  Future<SongItem?> resolveTrackForDwani(
+    SpotifyTrackItem track, {
+    String countryCode = 'IN',
+  }) async {
+    final query = track.searchQuery;
+    if (query.isEmpty) return null;
+
+    try {
+      final candidates = debugDwaniSearcher != null
+          ? await debugDwaniSearcher!(query)
+          : (await YtMusicService.instance.search(
+              query,
+              filter: SearchFilter.songs,
+              countryCode: countryCode,
+            ))
+              .songs;
+      if (candidates.isEmpty) return null;
+
+      final best = candidates.first;
+      return best.thumbnailUrl.isNotEmpty || track.imageUrl.isEmpty
+          ? best
+          : SongItem(
+              videoId: best.videoId,
+              title: best.title,
+              artists: best.artists,
+              album: best.album,
+              durationSeconds: best.durationSeconds,
+              durationText: best.durationText,
+              thumbnailUrl: track.imageUrl,
+              isExplicit: best.isExplicit,
+              views: best.views,
+            );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<SongItem?> playTrackInDwani(
+    SpotifyTrackItem track,
+    DwaniPlayerProvider dwaniPlayer, {
+    String countryCode = 'IN',
+  }) async {
+    final resolved = await resolveTrackForDwani(
+      track,
+      countryCode: countryCode,
+    );
+    if (resolved == null) {
+      _errorMessage = 'No matching stream found in Dwani for "${track.title}".';
+      notifyListeners();
+      return null;
+    }
+    await dwaniPlayer.playSong(resolved);
+    return resolved;
+  }
+
+  Future<int> playTracksInDwani(
+    List<SpotifyTrackItem> tracks,
+    DwaniPlayerProvider dwaniPlayer, {
+    int startIndex = 0,
+    bool shuffle = false,
+    String countryCode = 'IN',
+  }) async {
+    if (tracks.isEmpty) return 0;
+
+    final gen = ++_queuePrepGen;
+    _isPreparingQueue = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final ordered = <SpotifyTrackItem>[];
+    if (shuffle) {
+      ordered.addAll(tracks);
+      ordered.shuffle(Random());
+    } else {
+      final safeStart = startIndex.clamp(0, tracks.length - 1);
+      ordered.addAll(tracks.sublist(safeStart));
+      ordered.addAll(tracks.sublist(0, safeStart));
+    }
+
+    final limited = ordered.take(30).toList();
+    SongItem? firstSong;
+    int firstIdx = -1;
+
+    try {
+      for (int i = 0; i < limited.length; i++) {
+        if (_disposed || gen != _queuePrepGen) return 0;
+        final resolved = await resolveTrackForDwani(
+          limited[i],
+          countryCode: countryCode,
+        );
+        if (resolved != null) {
+          firstSong = resolved;
+          firstIdx = i;
+          break;
+        }
+      }
+
+      if (firstSong == null) {
+        _errorMessage =
+            'Could not find playable streams for these Spotify tracks.';
+        return 0;
+      }
+
+      if (_disposed || gen != _queuePrepGen) return 0;
+      await dwaniPlayer.playSong(
+        firstSong,
+        newQueue: [firstSong],
+        autoFetchRadio: false,
+      );
+
+      int queuedCount = 1;
+      final remaining = limited.sublist(firstIdx + 1);
+      for (int i = 0; i < remaining.length; i += 3) {
+        if (_disposed || gen != _queuePrepGen) break;
+        if (!dwaniPlayer.queue.any((s) => s.videoId == firstSong!.videoId)) {
+          break;
+        }
+        final batch = remaining.sublist(i, min(i + 3, remaining.length));
+        final resolvedBatch = await Future.wait(
+          batch.map(
+            (t) => resolveTrackForDwani(t, countryCode: countryCode),
+          ),
+        );
+        if (_disposed || gen != _queuePrepGen) break;
+        for (final song in resolvedBatch) {
+          if (song == null) continue;
+          if (!dwaniPlayer.queue.any((s) => s.videoId == song.videoId)) {
+            dwaniPlayer.addToQueue(song);
+            queuedCount++;
+          }
+        }
+      }
+      return queuedCount;
+    } finally {
+      if (gen == _queuePrepGen) {
+        _isPreparingQueue = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<int> playPlaylistInDwani(
+    SpotifyPlaylistItem playlist,
+    DwaniPlayerProvider dwaniPlayer, {
+    bool shuffle = false,
+    String countryCode = 'IN',
+  }) async {
+    final tracks = await fetchPlaylistTracks(playlist);
+    if (tracks.isEmpty) {
+      _errorMessage = 'No tracks found in this Spotify playlist.';
+      notifyListeners();
+      return 0;
+    }
+    return playTracksInDwani(
+      tracks,
+      dwaniPlayer,
+      shuffle: shuffle,
+      countryCode: countryCode,
+    );
+  }
+
+  Future<int> playLikedSongsInDwani(
+    DwaniPlayerProvider dwaniPlayer, {
+    int startIndex = 0,
+    bool shuffle = false,
+    String countryCode = 'IN',
+  }) async {
+    if (_likedTracks.isEmpty && isSignedIn) {
+      await refreshLibrary();
+    }
+    if (_likedTracks.isEmpty) {
+      _errorMessage = 'No Spotify Liked Songs loaded yet.';
       notifyListeners();
       return 0;
     }

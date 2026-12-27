@@ -8,7 +8,6 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/music_models.dart';
-import 'spotify_service.dart';
 
 class AnimatedCoverService {
   AnimatedCoverService._();
@@ -87,8 +86,6 @@ class AnimatedCoverService {
           countryCode: countryCode,
           preferVertical: preferVertical,
         );
-      case AnimatedCoverProviderPreference.spotifyCanvas:
-        chosen = await _fetchFromSpotifyCanvas(song);
       case AnimatedCoverProviderPreference.betterLyrics:
         chosen = await _fetchFromBetterLyrics(
           song,
@@ -110,7 +107,6 @@ class AnimatedCoverService {
             song,
             preferVertical: preferVertical,
           ),
-          _fetchFromSpotifyCanvas(song),
           _fetchFromItunesMusicVideo(
             song,
             countryCode: countryCode,
@@ -118,14 +114,11 @@ class AnimatedCoverService {
         ]);
         final apple = results[0];
         final betterLyrics = results[1];
-        final spotify = results[2];
-        final itunesVideo = results[3];
+        final itunesVideo = results[2];
 
         if (preferVertical) {
-          // Edge-to-edge Full Cover Art: prefer vertical 9:16 Spotify Canvas or 3:4 motion sleeves
-          if (spotify != null) {
-            chosen = spotify;
-          } else if (apple != null && apple.isVertical) {
+          // Edge-to-edge Full Cover Art: prefer 3:4 / vertical motion sleeves
+          if (apple != null && apple.isVertical) {
             chosen = apple;
           } else if (betterLyrics != null && betterLyrics.isVertical) {
             chosen = betterLyrics;
@@ -133,13 +126,13 @@ class AnimatedCoverService {
             chosen = apple ?? betterLyrics ?? itunesVideo;
           }
         } else {
-          // Square sleeve: prefer 1:1 Apple Music / BetterLyrics first, then Spotify Canvas, then iTunes Video
+          // Square sleeve: prefer 1:1 Apple Music / BetterLyrics first, then iTunes Video
           if (apple != null && !apple.isVertical) {
             chosen = apple;
           } else if (betterLyrics != null && !betterLyrics.isVertical) {
             chosen = betterLyrics;
           } else {
-            chosen = spotify ?? apple ?? betterLyrics ?? itunesVideo;
+            chosen = apple ?? betterLyrics ?? itunesVideo;
           }
         }
     }
@@ -147,43 +140,6 @@ class AnimatedCoverService {
     if (_cache.length > 150) _cache.clear();
     _cache[key] = chosen;
     return chosen;
-  }
-
-  // ==================== SPOTIFY CANVAS ====================
-
-  Future<AnimatedCoverArt?> _fetchFromSpotifyCanvas(SongItem song) async {
-    try {
-      final spotify = SpotifyService.instance;
-      if (!spotify.hasAuthForCanvas) return null;
-
-      String? trackIdOrUri = SpotifyService.extractSpotifyTrackId(song.videoId);
-      if (trackIdOrUri == null) {
-        final cleanTitle = _cleanTitle(song.title);
-        final artist = song.artists.isNotEmpty ? song.artists.first.name : '';
-        if (cleanTitle.isEmpty) return null;
-        final matched = await spotify.searchTrackForCanvas(cleanTitle, artist);
-        trackIdOrUri = matched?.uri.isNotEmpty == true
-            ? matched!.uri
-            : matched?.id;
-      }
-      if (trackIdOrUri == null || trackIdOrUri.isEmpty) return null;
-
-      final canvas = await spotify.fetchCanvasUrl(trackIdOrUri);
-      if (canvas == null || canvas.canvasUrl.isEmpty) return null;
-
-      final resolvedUrl = await _prepareVideoUrlForPlatform(canvas.canvasUrl);
-      if (resolvedUrl == null || resolvedUrl.isEmpty) return null;
-
-      return AnimatedCoverArt(
-        videoUrl: resolvedUrl,
-        sourceLabel: 'Spotify Canvas',
-        source: AnimatedCoverSource.spotifyCanvas,
-        isHls: resolvedUrl.toLowerCase().contains('.m3u8'),
-        isVertical: true,
-      );
-    } catch (_) {
-      return null;
-    }
   }
 
   // ==================== BETTERLYRICS ARTWORK ====================

@@ -1191,6 +1191,10 @@ class YtMusicService {
     _streamCache.removeWhere((k, _) => k.startsWith('${videoId}_'));
   }
 
+  Future<void> warmUpVisitorData() async {
+    await _ensureVisitorData();
+  }
+
   Future<String?> _ensureVisitorData() async {
     if (_visitorData != null &&
         _visitorFetchedAt != null &&
@@ -1927,22 +1931,26 @@ class YtMusicService {
         return code;
       }
 
-      // Probe an unranged GET first (matches ExoPlayer DefaultHttpDataSource &
-      // DownloadService; clients blocked without PO tokens return 403 here).
-      final fullCode = await check(const {});
-      if (fullCode != 200 && fullCode != 206) {
-        return fullCode;
-      }
-
-      // Verify streams larger than 1 MiB are not cut off past the 1 MiB wall.
+      // Probe an unranged GET (matches ExoPlayer DefaultHttpDataSource &
+      // DownloadService; clients blocked without PO tokens return 403 here) and,
+      // for streams > 1 MiB, probe past the 1 MiB wall in parallel to save an RTT.
       if (contentLength != null && contentLength > 1100000) {
-        final past1MCode = await check(const {'Range': 'bytes=1100000-1101023'});
+        final results = await Future.wait([
+          check(const {}),
+          check(const {'Range': 'bytes=1100000-1101023'}),
+        ]);
+        final fullCode = results[0];
+        if (fullCode != 200 && fullCode != 206) {
+          return fullCode;
+        }
+        final past1MCode = results[1];
         if (past1MCode != 200 && past1MCode != 206) {
           return past1MCode;
         }
+        return fullCode;
       }
 
-      return fullCode;
+      return await check(const {});
     } catch (_) {
       return null;
     }
