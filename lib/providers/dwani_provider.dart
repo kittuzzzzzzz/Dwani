@@ -77,6 +77,8 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyLoudnessEnhancerEnabled =
       'dwani_loudness_enhancer_enabled';
   static const _keyLoudnessEnhancerGain = 'dwani_loudness_enhancer_gain_db';
+  static const _keySpatialEnabled = 'dwani_spatial_enabled';
+  static const _keySpatialStrength = 'dwani_spatial_strength_percent';
   static const MethodChannel _liquidGlassChannel =
       MethodChannel('com.music.dwani.dwani_music/liquid_glass');
 
@@ -167,6 +169,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
       _audioPipeline.loudnessEnhancerEnabled;
   double get loudnessEnhancerGainDb =>
       _audioPipeline.loudnessEnhancerGainDb;
+  bool get spatialEnabled => _audioPipeline.spatialEnabled;
+  double get spatialStrengthPercent =>
+      _audioPipeline.spatialStrengthPercent;
 
   bool get losslessModuleEnabled => LosslessModuleService.instance.enabled;
   bool get losslessModuleConfigured => LosslessModuleService.instance.isConfigured;
@@ -276,6 +281,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
           prefs.getBool(_keyLoudnessEnhancerEnabled) ?? false,
       loudnessEnhancerGainDb:
           (prefs.getDouble(_keyLoudnessEnhancerGain) ?? 0).clamp(0, 10),
+      spatialEnabled: prefs.getBool(_keySpatialEnabled) ?? false,
+      spatialStrengthPercent:
+          (prefs.getDouble(_keySpatialStrength) ?? 50).clamp(0, 100),
     );
     AudioPipelineEffects.instance.updateConfig(_audioPipeline);
 
@@ -573,6 +581,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
         _audioPipeline.loudnessEnhancerEnabled);
     await prefs.setDouble(
         _keyLoudnessEnhancerGain, _audioPipeline.loudnessEnhancerGainDb);
+    await prefs.setBool(_keySpatialEnabled, _audioPipeline.spatialEnabled);
+    await prefs.setDouble(
+        _keySpatialStrength, _audioPipeline.spatialStrengthPercent);
   }
 
   Future<void> setEqualizerEnabled(bool enabled) async {
@@ -663,8 +674,26 @@ class DwaniSettingsProvider extends ChangeNotifier {
     await _saveAudioPipeline();
   }
 
+  Future<void> setSpatialEnabled(bool enabled) async {
+    if (_audioPipeline.spatialEnabled == enabled) return;
+    _audioPipeline = _audioPipeline.copyWith(spatialEnabled: enabled);
+    await _saveAudioPipeline();
+  }
+
+  Future<void> setSpatialStrengthPercent(double percent) async {
+    final clamped = percent.clamp(0, 100).toDouble();
+    _audioPipeline = _audioPipeline.copyWith(
+      spatialStrengthPercent: clamped,
+      // Dragging the strength slider implies wanting to hear it,
+      // same as the loudness enhancer gain slider.
+      spatialEnabled: clamped > 0 ? true : _audioPipeline.spatialEnabled,
+    );
+    await _saveAudioPipeline();
+  }
+
   /// Resets the whole pipeline to shipped defaults: normalization on
-  /// (Balanced), EQ off/flat, enhancer off, crossfade 0, automix off,
+  /// (Balanced), EQ off/flat, spatial off, enhancer off, crossfade 0,
+  /// automix off,
   /// sleep fade 30s.
   Future<void> resetAudioPipeline() async {
     _preVocalReducePreset = null;

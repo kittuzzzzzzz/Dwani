@@ -141,7 +141,7 @@ class _StageCard extends StatelessWidget {
         AudioPipelineStageId.source => Icons.library_music_rounded,
         AudioPipelineStageId.normalization => Icons.balance_rounded,
         AudioPipelineStageId.equalizer => Icons.equalizer_rounded,
-        AudioPipelineStageId.bassBoost => Icons.speaker_rounded,
+        AudioPipelineStageId.spatial => Icons.surround_sound_rounded,
         AudioPipelineStageId.loudnessEnhancer => Icons.volume_up_rounded,
         AudioPipelineStageId.crossfade => Icons.swap_horiz_rounded,
         AudioPipelineStageId.sleepFade => Icons.bedtime_rounded,
@@ -168,6 +168,8 @@ class _StageCard extends StatelessWidget {
             settings.setNormalizeVolumeEnabled),
       AudioPipelineStageId.equalizer =>
         toggle(settings.equalizerEnabled, settings.setEqualizerEnabled),
+      AudioPipelineStageId.spatial =>
+        toggle(settings.spatialEnabled, settings.setSpatialEnabled),
       AudioPipelineStageId.loudnessEnhancer => toggle(
           settings.loudnessEnhancerEnabled,
           settings.setLoudnessEnhancerEnabled),
@@ -238,6 +240,15 @@ class _StageCard extends StatelessWidget {
                 )
                 .toList(),
           ),
+          if (settings.eqPreset == EqPreset.wide) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Wide is an EQ curve that feels broader — lifted lows '
+              'and air, softer mids. For real spatial widening use '
+              'the Spatial / 3D Audio stage below.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
           if (settings.eqPreset == EqPreset.vocalReduce) ...[
             const SizedBox(height: 6),
             Text(
@@ -365,8 +376,53 @@ class _StageCard extends StatelessWidget {
             style: theme.textTheme.bodySmall,
           ),
         ];
-      case AudioPipelineStageId.bassBoost:
-        return const [];
+      case AudioPipelineStageId.spatial:
+        return [
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Slider(
+                  value: settings.spatialStrengthPercent,
+                  min: 0,
+                  max: 100,
+                  divisions: 20,
+                  label: '${settings.spatialStrengthPercent.round()}%',
+                  onChanged: settings.setSpatialStrengthPercent,
+                ),
+              ),
+              SizedBox(
+                width: 52,
+                child: Text(
+                  '${settings.spatialStrengthPercent.round()}%',
+                  style: theme.textTheme.labelSmall,
+                  textAlign: TextAlign.end,
+                ),
+              ),
+            ],
+          ),
+          ValueListenableBuilder<SpatialAudioStatus>(
+            valueListenable: AudioPipelineEffects.instance.spatialStatus,
+            builder: (context, status, _) {
+              final text = switch (status) {
+                SpatialAudioStatus.off =>
+                  'Off — stereo plays as mixed. Strength applies '
+                      'when you turn it on.',
+                SpatialAudioStatus.pending =>
+                  'On — attaches to the player session when a song '
+                      'starts.',
+                SpatialAudioStatus.active =>
+                  'Active on the current player session. Works best '
+                      'on headphones.',
+                SpatialAudioStatus.unavailable =>
+                  'This device or output does not support the '
+                      'Virtualizer, so spatial is not applied. Try '
+                      'headphones, or the Wide EQ preset.',
+              };
+              return Text(text, style: theme.textTheme.bodySmall);
+            },
+          ),
+        ];
     }
   }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 
 /// Unified audio pipeline: the ordered signal chain every Spotune track
@@ -9,8 +10,8 @@ import 'package:just_audio/just_audio.dart' as ja;
 /// real on which platform.
 ///
 /// Chain: Source -> Loudness Normalization -> Equalizer ->
-/// Bass Boost / Virtualizer -> Loudness Enhancer -> Crossfade / Automix
-/// -> Sleep Fade -> Output.
+/// Spatial / 3D Audio (Android Virtualizer) -> Loudness Enhancer ->
+/// Crossfade / Automix -> Sleep Fade -> Output.
 ///
 /// Existing software stages (normalization, crossfade/automix, sleep
 /// fade, output volume composition) keep their exact previous semantics
@@ -22,7 +23,7 @@ enum AudioPipelineStageId {
   source,
   normalization,
   equalizer,
-  bassBoost,
+  spatial,
   loudnessEnhancer,
   crossfade,
   sleepFade,
@@ -56,7 +57,6 @@ class AudioPipelineStage {
 bool _everywhere(TargetPlatform platform, {required bool isWeb}) => true;
 bool _androidOnly(TargetPlatform platform, {required bool isWeb}) =>
     !isWeb && platform == TargetPlatform.android;
-bool _nowhere(TargetPlatform platform, {required bool isWeb}) => false;
 
 /// The chain, in signal order.
 const List<AudioPipelineStage> audioPipelineStages = [
@@ -82,13 +82,16 @@ const List<AudioPipelineStage> audioPipelineStages = [
         'system equalizer instead.',
   ),
   AudioPipelineStage(
-    id: AudioPipelineStageId.bassBoost,
-    title: 'Bass Boost / Virtualizer',
-    description: 'Extra low-end weight and stereo widening',
-    supportedOn: _nowhere,
+    id: AudioPipelineStageId.spatial,
+    title: 'Spatial / 3D Audio',
+    description:
+        'Android Virtualizer widens the stereo image around you — '
+        'best on headphones',
+    supportedOn: _androidOnly,
     unsupportedNote:
-        'Not available yet — use the Bass Boost EQ preset for extra '
-        'low end.',
+        'Spatial audio uses the Android Virtualizer effect, which '
+        'this platform does not expose. On Android, try the Wide EQ '
+        'preset for a broader feel.',
   ),
   AudioPipelineStage(
     id: AudioPipelineStageId.loudnessEnhancer,
@@ -128,6 +131,11 @@ enum EqPreset {
   treble('Treble', [0, 0, 1, 4, 6]),
   electronic('Electronic', [5, 3, 0, 2, 5]),
   classical('Classical', [3, 2, 0, 2, 3]),
+
+  /// Stereo-widening approximation for when the Virtualizer is
+  /// unavailable: lifted lows and air with a slight mid dip, which
+  /// reads as a broader image. It is an EQ curve, not spatial audio.
+  wide('Wide', [3, 1, -2, 1, 4]),
   malayalamMelody('Malayalam Melody', [2, 3, 3, 2, 1]),
 
   /// Karaoke vocal reduction, EQ-based only: a deep cut through the
@@ -201,12 +209,21 @@ class AudioPipelineConfig {
   /// Target gain for the Android loudness enhancer, 0–10 dB.
   final double loudnessEnhancerGainDb;
 
+  /// Spatial / 3D audio (Android Virtualizer). Default off.
+  final bool spatialEnabled;
+
+  /// Virtualizer strength as a percentage, 0–100. Mapped onto the
+  /// native 0–1000 strength range by [SpatialAudioClient].
+  final double spatialStrengthPercent;
+
   const AudioPipelineConfig({
     this.equalizerEnabled = false,
     this.eqPreset = EqPreset.flat,
     this.customEqGainsDb = const [0, 0, 0, 0, 0],
     this.loudnessEnhancerEnabled = false,
     this.loudnessEnhancerGainDb = 0,
+    this.spatialEnabled = false,
+    this.spatialStrengthPercent = 50,
   });
 
   static const AudioPipelineConfig defaults = AudioPipelineConfig();
@@ -227,6 +244,8 @@ class AudioPipelineConfig {
     List<double>? customEqGainsDb,
     bool? loudnessEnhancerEnabled,
     double? loudnessEnhancerGainDb,
+    bool? spatialEnabled,
+    double? spatialStrengthPercent,
   }) {
     return AudioPipelineConfig(
       equalizerEnabled: equalizerEnabled ?? this.equalizerEnabled,
@@ -236,6 +255,11 @@ class AudioPipelineConfig {
           loudnessEnhancerEnabled ?? this.loudnessEnhancerEnabled,
       loudnessEnhancerGainDb:
           loudnessEnhancerGainDb ?? this.loudnessEnhancerGainDb,
+      spatialEnabled: spatialEnabled ?? this.spatialEnabled,
+      spatialStrengthPercent:
+          (spatialStrengthPercent ?? this.spatialStrengthPercent)
+              .clamp(0, 100)
+              .toDouble(),
     );
   }
 
@@ -246,7 +270,9 @@ class AudioPipelineConfig {
       other.eqPreset == eqPreset &&
       listEquals(other.customEqGainsDb, customEqGainsDb) &&
       other.loudnessEnhancerEnabled == loudnessEnhancerEnabled &&
-      other.loudnessEnhancerGainDb == loudnessEnhancerGainDb;
+      other.loudnessEnhancerGainDb == loudnessEnhancerGainDb &&
+      other.spatialEnabled == spatialEnabled &&
+      other.spatialStrengthPercent == spatialStrengthPercent;
 
   @override
   int get hashCode => Object.hash(
@@ -255,22 +281,109 @@ class AudioPipelineConfig {
         Object.hashAll(customEqGainsDb),
         loudnessEnhancerEnabled,
         loudnessEnhancerGainDb,
+        spatialEnabled,
+        spatialStrengthPercent,
       );
+}
+
+/// Live state of the native Virtualizer, for honest UI: a device or
+/// output route may not support the effect even on Android.
+enum SpatialAudioStatus {
+  /// Spatial is off (the default).
+  off,
+
+  /// On, but no player session has confirmed the effect yet.
+  pending,
+
+  /// The native Virtualizer is attached to a live player session.
+  active,
+
+  /// The device/output rejected the Virtualizer; nothing is faked.
+  unavailable,
+}
+
+/// Dart side of the Android Virtualizer bridge
+/// (`android.media.audiofx.Virtualizer`, see MainActivity). Effects
+/// are keyed by the player's audio session id, so each player —
+/// including the crossfade incoming player — gets its own instance
+/// on its own session.
+class SpatialAudioClient {
+  static const MethodChannel channel = MethodChannel(
+    'com.music.dwani.dwani_music/spatial_audio',
+  );
+
+  const SpatialAudioClient();
+
+  /// Native strength range is 0–1000; the UI works in percent.
+  static int nativeStrength(double percent) =>
+      (percent.clamp(0, 100) * 10).round();
+
+  /// Attaches/updates the Virtualizer for [audioSessionId]. Returns
+  /// true only when the native effect confirmed it is active.
+  Future<bool> apply({
+    required int audioSessionId,
+    required bool enabled,
+    required double strengthPercent,
+  }) async {
+    if (audioSessionId <= 0) return false;
+    try {
+      final result = await channel.invokeMapMethod<Object?, Object?>(
+        'setVirtualizer',
+        {
+          'audioSessionId': audioSessionId,
+          'enabled': enabled,
+          'strength': nativeStrength(strengthPercent),
+        },
+      );
+      return result?['active'] == true;
+    } catch (_) {
+      // No native bridge (tests, other platforms): report inactive
+      // rather than pretending spatial audio is running.
+      return false;
+    }
+  }
+
+  Future<void> release(int audioSessionId) async {
+    if (audioSessionId <= 0) return;
+    try {
+      await channel.invokeMethod<void>('releaseVirtualizer', {
+        'audioSessionId': audioSessionId,
+      });
+    } catch (_) {}
+  }
 }
 
 /// One player's hardware effects. just_audio effect instances belong to
 /// exactly one player, so every player Spotune creates (handler,
 /// provider, crossfade incoming) gets its own bundle.
 class AudioPipelineEffectBundle {
+  AudioPipelineEffectBundle({SpatialAudioClient? spatialClient})
+      : spatialClient = spatialClient ?? const SpatialAudioClient();
+
+  final SpatialAudioClient spatialClient;
   final ja.AndroidEqualizer equalizer = ja.AndroidEqualizer();
   final ja.AndroidLoudnessEnhancer loudnessEnhancer =
       ja.AndroidLoudnessEnhancer();
+
+  /// This player's Android audio session, once the platform player
+  /// reports one. The Virtualizer attaches to exactly this session.
+  int? audioSessionId;
+
+  /// Last config applied, so a session arriving late (source set
+  /// after player creation) can attach the Virtualizer immediately.
+  AudioPipelineConfig lastConfig = AudioPipelineConfig.defaults;
+
+  SpatialAudioStatus lastSpatialStatus = SpatialAudioStatus.off;
 
   ja.AudioPipeline get pipeline => ja.AudioPipeline(
         androidAudioEffects: [equalizer, loudnessEnhancer],
       );
 
-  Future<void> apply(AudioPipelineConfig config) async {
+  Future<SpatialAudioStatus> apply(AudioPipelineConfig config) async {
+    lastConfig = config;
+    // Spatial runs independently of the EQ/enhancer try block so a
+    // failure in one effect never blocks the others.
+    final spatial = await applySpatial(config);
     try {
       await equalizer.setEnabled(config.equalizerEnabled);
       await loudnessEnhancer.setEnabled(config.loudnessEnhancerEnabled);
@@ -292,6 +405,64 @@ class AudioPipelineEffectBundle {
       // Effects are best-effort: a device without them must never
       // break playback.
     }
+    return spatial;
+  }
+
+  /// Applies the spatial part of [config] to this player's session.
+  /// Returns the resulting status for the registry's UI notifier.
+  Future<SpatialAudioStatus> applySpatial(
+      AudioPipelineConfig config) async {
+    final status = await _applySpatial(config);
+    lastSpatialStatus = status;
+    return status;
+  }
+
+  Future<SpatialAudioStatus> _applySpatial(
+      AudioPipelineConfig config) async {
+    lastConfig = config;
+    if (!config.spatialEnabled) {
+      final session = audioSessionId;
+      if (session != null) {
+        await spatialClient.apply(
+          audioSessionId: session,
+          enabled: false,
+          strengthPercent: config.spatialStrengthPercent,
+        );
+      }
+      return SpatialAudioStatus.off;
+    }
+    final session = audioSessionId;
+    if (session == null || session <= 0) {
+      return SpatialAudioStatus.pending;
+    }
+    final active = await spatialClient.apply(
+      audioSessionId: session,
+      enabled: true,
+      strengthPercent: config.spatialStrengthPercent,
+    );
+    return active
+        ? SpatialAudioStatus.active
+        : SpatialAudioStatus.unavailable;
+  }
+
+  /// Records a new session id (releasing the Virtualizer on the old
+  /// session first) and re-applies the current spatial config.
+  Future<SpatialAudioStatus> updateSessionId(int? sessionId) async {
+    final previous = audioSessionId;
+    if (previous == sessionId) {
+      return applySpatial(lastConfig);
+    }
+    if (previous != null && previous > 0) {
+      await spatialClient.release(previous);
+    }
+    audioSessionId = (sessionId != null && sessionId > 0) ? sessionId : null;
+    return applySpatial(lastConfig);
+  }
+
+  Future<void> releaseSpatial() async {
+    final session = audioSessionId;
+    audioSessionId = null;
+    if (session != null) await spatialClient.release(session);
   }
 }
 
@@ -308,6 +479,30 @@ class AudioPipelineEffects {
   final Set<AudioPipelineEffectBundle> _bundles = {};
   final Expando<AudioPipelineEffectBundle> _byPlayer =
       Expando<AudioPipelineEffectBundle>('audioPipelineBundle');
+  final Map<AudioPipelineEffectBundle, StreamSubscription<int?>>
+      _sessionSubs = {};
+
+  /// Aggregate spatial status across live players, for the pipeline
+  /// screen. Active wins over pending/unavailable.
+  final ValueNotifier<SpatialAudioStatus> spatialStatus =
+      ValueNotifier<SpatialAudioStatus>(SpatialAudioStatus.off);
+
+  void _publishSpatialStatus() {
+    if (!_config.spatialEnabled) {
+      spatialStatus.value = SpatialAudioStatus.off;
+      return;
+    }
+    final statuses = _bundles.map((b) => b.lastSpatialStatus).toList();
+    if (statuses.contains(SpatialAudioStatus.active)) {
+      spatialStatus.value = SpatialAudioStatus.active;
+    } else if (statuses.contains(SpatialAudioStatus.pending)) {
+      spatialStatus.value = SpatialAudioStatus.pending;
+    } else if (statuses.contains(SpatialAudioStatus.unavailable)) {
+      spatialStatus.value = SpatialAudioStatus.unavailable;
+    } else {
+      spatialStatus.value = SpatialAudioStatus.pending;
+    }
+  }
 
   bool get isAndroidEffectsSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -328,6 +523,23 @@ class AudioPipelineEffects {
     _bundles.add(bundle);
     _byPlayer[player] = bundle;
     if (isAndroidEffectsSupported) {
+      bundle.lastConfig = _config;
+      // The Virtualizer needs the player's audio session id, which
+      // only exists once the platform player activates. Track it for
+      // the player's whole life so a new session (new source,
+      // crossfade incoming player) re-attaches automatically.
+      final initialSession = player.androidAudioSessionId;
+      if (initialSession != null && initialSession > 0) {
+        unawaited(bundle
+            .updateSessionId(initialSession)
+            .then((_) => _publishSpatialStatus()));
+      }
+      _sessionSubs[bundle] =
+          player.androidAudioSessionIdStream.listen((sessionId) {
+        unawaited(bundle
+            .updateSessionId(sessionId)
+            .then((_) => _publishSpatialStatus()));
+      });
       unawaited(bundle.apply(_config));
     }
     return player;
@@ -340,6 +552,10 @@ class AudioPipelineEffects {
     if (bundle != null) {
       _bundles.remove(bundle);
       _byPlayer[player] = null;
+      unawaited(_sessionSubs.remove(bundle)?.cancel() ?? Future.value());
+      // Free the native Virtualizer for this player's session.
+      unawaited(bundle.releaseSpatial());
+      _publishSpatialStatus();
     }
   }
 
@@ -347,9 +563,15 @@ class AudioPipelineEffects {
   void updateConfig(AudioPipelineConfig config) {
     if (config == _config) return;
     _config = config;
+    if (!config.spatialEnabled) {
+      spatialStatus.value = SpatialAudioStatus.off;
+    } else if (spatialStatus.value == SpatialAudioStatus.off) {
+      spatialStatus.value = SpatialAudioStatus.pending;
+    }
     if (!isAndroidEffectsSupported) return;
     for (final bundle in List.of(_bundles)) {
-      unawaited(bundle.apply(config));
+      unawaited(
+          bundle.apply(config).then((_) => _publishSpatialStatus()));
     }
   }
 

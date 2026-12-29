@@ -13,6 +13,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.audiofx.AudioEffect
+import android.media.audiofx.Virtualizer
 import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Build
@@ -35,6 +36,8 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
     companion object {
         private const val COOKIE_CHANNEL = "com.music.dwani.dwani_music/ytm_cookies"
         private const val SYSTEM_EQ_CHANNEL = "com.music.dwani.dwani_music/system_eq"
+        private const val SPATIAL_AUDIO_CHANNEL =
+            "com.music.dwani.dwani_music/spatial_audio"
         private const val LIQUID_GLASS_CHANNEL = "com.music.dwani.dwani_music/liquid_glass"
         private const val BACKGROUND_AUDIO_CHANNEL = "com.music.dwani.dwani_music/background_audio"
         private const val SHAKE_CHANNEL = "com.music.dwani.dwani_music/shake_detector"
@@ -59,6 +62,11 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
     private var visualizerRequested: Boolean = false
     private var visualizerBassAvg: Double = 0.08
     private var visualizerBeatEnv: Double = 0.0
+
+    // Spatial / 3D audio: one native Virtualizer per player audio
+    // session (main player + crossfade incoming player each have
+    // their own session), keyed by session id.
+    private val virtualizers = mutableMapOf<Int, Virtualizer>()
 
     private var shakeChannel: MethodChannel? = null
     private var widgetChannel: MethodChannel? = null
@@ -148,6 +156,29 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                             }
                             result.success(mapOf("opened" to openedFallback, "isSystemEq" to false))
                         }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SPATIAL_AUDIO_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setVirtualizer" -> {
+                        val sessionId = call.argument<Int>("audioSessionId") ?: 0
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val strength = (call.argument<Int>("strength") ?: 0)
+                            .coerceIn(0, 1000)
+                        result.success(
+                            mapOf(
+                                "active" to setVirtualizer(sessionId, enabled, strength),
+                            ),
+                        )
+                    }
+                    "releaseVirtualizer" -> {
+                        val sessionId = call.argument<Int>("audioSessionId") ?: 0
+                        releaseVirtualizer(sessionId)
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -468,7 +499,59 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         updaterChannel = null
         unregisterShakeSensor()
         stopNativeVisualizer()
+        releaseAllVirtualizers()
         super.onDestroy()
+    }
+
+    /**
+     * Attaches/updates the Virtualizer for [sessionId]. Returns true
+     * only when the effect exists, strength is supported by the
+     * device, and it is enabled — the Dart side shows an honest
+     * "unavailable" state otherwise instead of faking spatial audio.
+     * Virtualizer strength range is 0..1000.
+     */
+    private fun setVirtualizer(sessionId: Int, enabled: Boolean, strength: Int): Boolean {
+        if (sessionId <= 0) return false
+        if (!enabled) {
+            releaseVirtualizer(sessionId)
+            return false
+        }
+        return try {
+            if (!Virtualizer.getStrengthSupported()) {
+                releaseVirtualizer(sessionId)
+                return false
+            }
+            val virtualizer = virtualizers.getOrPut(sessionId) {
+                // Priority 0: share the session with the equalizer /
+                // loudness enhancer instead of taking it over.
+                Virtualizer(0, sessionId)
+            }
+            virtualizer.setStrength(strength.toShort())
+            virtualizer.enabled = true
+            virtualizer.enabled
+        } catch (_: Throwable) {
+            // Some devices/outputs reject the effect (e.g. no
+            // virtualization on the current route). Drop it so a
+            // later route/session change can retry cleanly.
+            releaseVirtualizer(sessionId)
+            false
+        }
+    }
+
+    private fun releaseVirtualizer(sessionId: Int) {
+        val virtualizer = virtualizers.remove(sessionId) ?: return
+        try {
+            virtualizer.enabled = false
+        } catch (_: Throwable) {}
+        try {
+            virtualizer.release()
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseAllVirtualizers() {
+        for (sessionId in virtualizers.keys.toList()) {
+            releaseVirtualizer(sessionId)
+        }
     }
 
     private fun startNativeVisualizer(sessionId: Int): Boolean {
