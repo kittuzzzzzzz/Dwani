@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
+import '../screens/live_radio_screen.dart' show LiveBadge;
 import '../screens/now_playing_screen.dart';
 import '../theme/dwani_theme.dart';
 import 'artwork_image.dart';
@@ -43,13 +44,18 @@ class MiniPlayer extends StatelessWidget {
     required Color dominantColor,
     required bool isCyber,
   }) {
-    return Selector<DwaniPlayerProvider, ({Duration pos, Duration dur})>(
-      selector: (_, p) => (pos: p.position, dur: p.duration),
+    return Selector<DwaniPlayerProvider, ({Duration pos, Duration dur, bool live})>(
+      selector: (_, p) =>
+          (pos: p.position, dur: p.duration, live: p.isLiveRadio),
       builder: (_, timing, _) {
         final totalMs = timing.dur.inMilliseconds;
         final posMs = timing.pos.inMilliseconds;
-        final progress =
-            totalMs > 0 ? (posMs / totalMs).clamp(0.0, 1.0) : 0.0;
+        // Live radio has no seekable progress: show a full rail.
+        final progress = timing.live
+            ? 1.0
+            : totalMs > 0
+                ? (posMs / totalMs).clamp(0.0, 1.0)
+                : 0.0;
         final grad = glass.progressGradient;
 
         if (!isCyber) {
@@ -159,6 +165,9 @@ class MiniPlayer extends StatelessWidget {
     final hasNext = context.select<DwaniPlayerProvider, bool>(
       (p) => p.hasNext,
     );
+    final isLive = context.select<DwaniPlayerProvider, bool>(
+      (p) => p.isLiveRadio,
+    );
     final dominantColor = context.select<DwaniPlayerProvider, Color>(
       (p) => p.dominantColor,
     );
@@ -262,6 +271,7 @@ class MiniPlayer extends StatelessWidget {
           }
         },
         onHorizontalDragEnd: (details) {
+          if (isLive) return;
           final v = details.primaryVelocity ?? 0;
           if (v < -300) {
             player.skipNext();
@@ -317,14 +327,25 @@ class MiniPlayer extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            song.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: isCyber ? Colors.white : null,
-                            ),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  song.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style:
+                                      theme.textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: isCyber ? Colors.white : null,
+                                  ),
+                                ),
+                              ),
+                              if (isLive) ...[
+                                const SizedBox(width: 8),
+                                const LiveBadge(),
+                              ],
+                            ],
                           ),
                           const SizedBox(height: 2),
                           Text(
@@ -401,19 +422,20 @@ class MiniPlayer extends StatelessWidget {
                         ),
                         onPressed: player.togglePlayPause,
                       ),
-                    IconButton(
-                      icon: Icon(
-                        Icons.skip_next_rounded,
-                        size: 26,
-                        color: isCyber
-                            ? (hasNext
-                                ? Colors.white
-                                : Colors.white.withValues(alpha: 0.35))
-                            : null,
+                    if (!isLive)
+                      IconButton(
+                        icon: Icon(
+                          Icons.skip_next_rounded,
+                          size: 26,
+                          color: isCyber
+                              ? (hasNext
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.35))
+                              : null,
+                        ),
+                        onPressed: hasNext ? player.skipNext : null,
                       ),
-                      onPressed: hasNext ? player.skipNext : null,
-                    ),
-                    if (isCyber && library != null)
+                    if (isCyber && library != null && !isLive)
                       IconButton(
                         icon: Icon(
                           isLiked

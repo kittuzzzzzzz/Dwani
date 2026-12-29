@@ -40,6 +40,7 @@ Every release includes `SHA256SUMS.txt` so you can verify your download.
 - **Lossless module support** — plug in a user-configured lossless source
 
 ### Playback
+- **Live Radio** — internet FM via the public [Radio Browser](https://www.radio-browser.info) directory: Malayalam FM first, popular Indian stations, search by name/language/country, favorites and recently played, ICY now-playing titles where stations send them, and a LIVE badge with no seeking (your queue is restored when you stop)
 - **Autoplay & radio** — the music keeps going with related tracks
 - **Automix & crossfade** — smooth, equal-power transitions between songs
 - **Audio Pipeline** — the whole signal chain in one screen: normalization, equalizer presets (incl. Malayalam Melody) with custom bands and loudness enhancer on Android, crossfade/automix, and sleep fade

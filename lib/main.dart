@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'package:dwani_music/providers/dwani_provider.dart';
+import 'package:dwani_music/providers/live_radio_provider.dart';
 import 'package:dwani_music/screens/main_shell.dart';
 import 'package:dwani_music/services/app_update_service.dart';
 import 'package:dwani_music/services/dwani_audio_handler.dart';
@@ -26,6 +27,7 @@ Future<void> main() async {
     settings: settings,
     library: library,
   );
+  final liveRadio = DwaniLiveRadioProvider();
   await Future.wait([
     settings.load(),
     library.load(),
@@ -33,6 +35,7 @@ Future<void> main() async {
     jioSaavn.load(),
     spotify.load(),
     smartDownloads.load(),
+    liveRadio.load(),
     LosslessModuleService.instance.loadConfig(),
     AppUpdateService.instance.loadConfig(),
   ]);
@@ -49,6 +52,7 @@ Future<void> main() async {
       jioSaavn: jioSaavn,
       spotify: spotify,
       smartDownloads: smartDownloads,
+      liveRadio: liveRadio,
     ),
   );
 }
@@ -60,6 +64,7 @@ class DwaniApp extends StatelessWidget {
   final DwaniJioSaavnProvider? jioSaavn;
   final DwaniSpotifyProvider? spotify;
   final DwaniSmartDownloadsProvider? smartDownloads;
+  final DwaniLiveRadioProvider? liveRadio;
 
   const DwaniApp({
     super.key,
@@ -69,6 +74,7 @@ class DwaniApp extends StatelessWidget {
     this.jioSaavn,
     this.spotify,
     this.smartDownloads,
+    this.liveRadio,
   });
 
   @override
@@ -97,6 +103,10 @@ class DwaniApp extends StatelessWidget {
         else
           ChangeNotifierProvider(create: (_) => DwaniSpotifyProvider()),
         ChangeNotifierProvider.value(value: smart),
+        if (liveRadio != null)
+          ChangeNotifierProvider.value(value: liveRadio!)
+        else
+          ChangeNotifierProvider(create: (_) => DwaniLiveRadioProvider()),
         ChangeNotifierProvider(
           create: (_) => DwaniPlayerProvider(
             library: library,

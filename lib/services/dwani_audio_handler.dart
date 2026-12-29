@@ -104,6 +104,7 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
     int? queueIndex,
     bool hasNext = true,
     bool hasPrevious = true,
+    bool isLive = false,
   }) {
     playbackState.add(
       PlaybackState(
@@ -112,13 +113,17 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
           playing ? MediaControl.pause : MediaControl.play,
           if (hasNext) MediaControl.skipToNext,
         ],
-        systemActions: const {
-          MediaAction.seek,
-          MediaAction.seekForward,
-          MediaAction.seekBackward,
-          MediaAction.playPause,
-          MediaAction.skipToQueueItem,
-        },
+        // Live radio: no seek actions in the notification / lock
+        // screen, and no skip-to-queue-item for the pseudo-track.
+        systemActions: isLive
+            ? const {MediaAction.playPause, MediaAction.stop}
+            : const {
+                MediaAction.seek,
+                MediaAction.seekForward,
+                MediaAction.seekBackward,
+                MediaAction.playPause,
+                MediaAction.skipToQueueItem,
+              },
         androidCompactActionIndices: hasPrevious && hasNext
             ? const [0, 1, 2]
             : (hasPrevious || hasNext ? const [0, 1] : const [0]),

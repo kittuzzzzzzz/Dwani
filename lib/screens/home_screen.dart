@@ -16,6 +16,7 @@ import '../widgets/song_tile.dart';
 import '../widgets/section_widgets.dart';
 import 'ai_dj_screen.dart';
 import 'detail_screens.dart';
+import 'live_radio_screen.dart';
 import 'ytm_signin_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -392,81 +393,199 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
-              // AI DJ entry
+              // AI DJ + Live Radio entries, side by side
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-                  child: AuroraGlassCard(
-                    padding: EdgeInsets.zero,
-                    accentBorderColor:
-                        glass.accentPrimary.withValues(alpha: 0.45),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const AiDjScreen(),
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 42,
-                              height: 42,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                gradient: LinearGradient(
-                                  colors: glass.activePillGradient,
-                                ),
-                              ),
-                              child: const Icon(
-                                Icons.graphic_eq_rounded,
-                                color: Colors.black,
-                                size: 22,
+                  child: IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: AuroraGlassCard(
+                          padding: EdgeInsets.zero,
+                          accentBorderColor:
+                              glass.accentPrimary.withValues(alpha: 0.45),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(18),
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const AiDjScreen(),
                               ),
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 12,
+                              ),
+                              child: Row(
                                 children: [
-                                  Text(
-                                    context.watch<DwaniPlayerProvider>().isDjActive
-                                        ? 'AI DJ · ${context.watch<DwaniPlayerProvider>().djSession!.label}'
-                                        : 'AI DJ',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 15,
-                                      color: isDark ? Colors.white : null,
+                                  Container(
+                                    width: 38,
+                                    height: 38,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(11),
+                                      gradient: LinearGradient(
+                                        colors: glass.activePillGradient,
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.graphic_eq_rounded,
+                                      color: Colors.black,
+                                      size: 20,
                                     ),
                                   ),
-                                  Text(
-                                    context.watch<DwaniPlayerProvider>().isDjActive
-                                        ? 'Session playing · tap for queue & feedback'
-                                        : 'Mood radio built from your taste',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: glass.subtleText,
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Text(
+                                          context
+                                                  .watch<DwaniPlayerProvider>()
+                                                  .isDjActive
+                                              ? 'AI DJ · ${context.watch<DwaniPlayerProvider>().djSession!.label}'
+                                              : 'AI DJ',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14.5,
+                                            color:
+                                                isDark ? Colors.white : null,
+                                          ),
+                                        ),
+                                        Text(
+                                          context
+                                                  .watch<DwaniPlayerProvider>()
+                                                  .isDjActive
+                                              ? 'Session playing'
+                                              : 'Mood radio for you',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: glass.subtleText,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              color: glass.subtleText,
-                            ),
-                          ],
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: AuroraGlassCard(
+                          padding: EdgeInsets.zero,
+                          accentBorderColor: const Color(0xFFE53935)
+                              .withValues(alpha: 0.45),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(18),
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const LiveRadioScreen(),
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 12,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 38,
+                                    height: 38,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(11),
+                                      gradient: const LinearGradient(
+                                        colors: [
+                                          Color(0xFFE53935),
+                                          Color(0xFFFF7043),
+                                        ],
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.radio_rounded,
+                                      color: Colors.white,
+                                      size: 20,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                context
+                                                        .watch<
+                                                            DwaniPlayerProvider>()
+                                                        .isLiveRadio
+                                                    ? context
+                                                        .watch<
+                                                            DwaniPlayerProvider>()
+                                                        .liveStation!
+                                                        .name
+                                                    : 'Live Radio',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 14.5,
+                                                  color: isDark
+                                                      ? Colors.white
+                                                      : null,
+                                                ),
+                                              ),
+                                            ),
+                                            if (context
+                                                .watch<DwaniPlayerProvider>()
+                                                .isLiveRadio) ...[
+                                              const SizedBox(width: 6),
+                                              const LiveBadge(),
+                                            ],
+                                          ],
+                                        ),
+                                        Text(
+                                          context
+                                                  .watch<DwaniPlayerProvider>()
+                                                  .isLiveRadio
+                                              ? (context
+                                                      .watch<
+                                                          DwaniPlayerProvider>()
+                                                      .liveNowPlaying ??
+                                                  'On air now')
+                                              : 'Malayalam FM & India',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: glass.subtleText,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      ],
                     ),
                   ),
                 ),

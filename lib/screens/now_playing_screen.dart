@@ -22,6 +22,7 @@ import '../widgets/queue_sheet.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
 import 'karaoke_screen.dart';
+import 'live_radio_screen.dart' show LiveBadge;
 
 class NowPlayingScreen extends StatefulWidget {
   const NowPlayingScreen({super.key});
@@ -118,6 +119,50 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     final mins = totalSecs ~/ 60;
     final secs = totalSecs % 60;
     return '$mins:${secs.toString().padLeft(2, '0')}';
+  }
+
+  /// Replaces the seekbar for live radio: LIVE badge, listening
+  /// time, and a stop control that restores the previous queue.
+  Widget _buildLiveRow(DwaniPlayerProvider player) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 12, 2),
+      child: Row(
+        children: [
+          const LiveBadge(),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Selector<DwaniPlayerProvider, Duration>(
+              selector: (_, p) => p.position,
+              builder: (_, pos, _) => Text(
+                pos > Duration.zero
+                    ? 'On air · listening ${_formatDuration(pos)}'
+                    : 'On air · live stream, no seeking',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.72),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: () async {
+              await player.stopLiveRadio();
+              if (mounted && player.currentSong == null) {
+                Navigator.of(context).maybePop();
+              }
+            },
+            icon: const Icon(Icons.stop_circle_outlined, size: 18),
+            label: const Text('Stop radio'),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white.withValues(alpha: 0.85),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   bool _isWindowsWide(BuildContext context) =>
@@ -594,7 +639,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   color: Colors.white.withValues(alpha: 0.85),
                   size: 24,
                 ),
-                onPressed: () => showAddToPlaylistDialog(context, song),
+                onPressed: player.isLiveRadio
+                    ? null
+                    : () => showAddToPlaylistDialog(context, song),
               ),
               Expanded(
                 child: AnimatedSwitcher(
@@ -689,7 +736,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       : Colors.white.withValues(alpha: 0.85),
                   size: 24,
                 ),
-                onPressed: () => library.toggleLike(song),
+                onPressed: player.isLiveRadio
+                    ? null
+                    : () => library.toggleLike(song),
               ),
             ],
           ),
@@ -743,10 +792,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           ),
 
         // Inline Live Lyric Preview (synced only)
-        if (!_showLyrics) _buildInlineLyricsStrip(song),
+        if (!_showLyrics && !player.isLiveRadio)
+          _buildInlineLyricsStrip(song),
 
-        // Seekbar + Elapsed / Remaining Time
-        Selector<DwaniPlayerProvider, ({Duration pos, Duration dur})>(
+        // Seekbar + Elapsed / Remaining Time (LIVE row for radio)
+        if (player.isLiveRadio)
+          _buildLiveRow(player)
+        else
+          Selector<DwaniPlayerProvider, ({Duration pos, Duration dur})>(
           selector: (_, p) => (pos: p.position, dur: p.duration),
           builder: (context, timing, _) {
             final totalMs = timing.dur.inMilliseconds > 0
@@ -838,7 +891,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ? const Color(0xFF66EAFF)
                       : Colors.white.withValues(alpha: 0.72),
                 ),
-                onPressed: player.toggleShuffle,
+                onPressed: player.isLiveRadio ? null : player.toggleShuffle,
               ),
               IconButton(
                 tooltip: 'Previous',
@@ -847,7 +900,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   color: Colors.white,
                   size: 32,
                 ),
-                onPressed: player.skipPrevious,
+                onPressed: player.isLiveRadio ? null : player.skipPrevious,
               ),
               Container(
                 width: 64,
@@ -924,7 +977,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ? const Color(0xFF66EAFF)
                       : Colors.white.withValues(alpha: 0.72),
                 ),
-                onPressed: player.cycleRepeatMode,
+                onPressed: player.isLiveRadio ? null : player.cycleRepeatMode,
               ),
             ],
           ),
@@ -1287,7 +1340,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ),
                   ],
                 ),
-                onPressed: () => library.toggleLike(song),
+                onPressed: player.isLiveRadio
+                    ? null
+                    : () => library.toggleLike(song),
               ),
               Expanded(
                 child: AnimatedSwitcher(
@@ -1393,7 +1448,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     ),
                   ],
                 ),
-                onPressed: () => showAddToPlaylistDialog(context, song),
+                onPressed: player.isLiveRadio
+                    ? null
+                    : () => showAddToPlaylistDialog(context, song),
               ),
             ],
           ),
@@ -1438,7 +1495,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           ),
 
         // Inline live synced lyric strip (only shows if synced lyrics exist)
-        if (!_showLyrics) _buildInlineLyricsStrip(song),
+        if (!_showLyrics && !player.isLiveRadio)
+          _buildInlineLyricsStrip(song),
 
         // Technical dB Spectrum Analyzer
         if (isWidePanel || !_showLyrics)
@@ -1478,14 +1536,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ? const Color(0xFF56ECFF)
                       : Colors.white.withValues(alpha: 0.52),
                 ),
-                onPressed: player.toggleShuffle,
+                onPressed: player.isLiveRadio ? null : player.toggleShuffle,
               ),
               _CyberChamferButton(
                 tooltip: 'Previous',
                 icon: Icons.fast_rewind_rounded,
                 width: isCompact ? 50 : 60,
                 height: isCompact ? 34 : 40,
-                onPressed: player.skipPrevious,
+                onPressed: player.isLiveRadio ? null : player.skipPrevious,
               ),
               // Dual-ring glowing Play / Pause console orb
               Container(
@@ -1571,14 +1629,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ? const Color(0xFF56ECFF)
                       : Colors.white.withValues(alpha: 0.52),
                 ),
-                onPressed: player.cycleRepeatMode,
+                onPressed: player.isLiveRadio ? null : player.cycleRepeatMode,
               ),
             ],
           ),
         ),
 
         // Waveform Scrubber Bar with Elapsed / Total Time
-        Selector<DwaniPlayerProvider, ({Duration pos, Duration dur})>(
+        // (LIVE row for radio: no scrubbing a live stream)
+        if (player.isLiveRadio)
+          _buildLiveRow(player)
+        else
+          Selector<DwaniPlayerProvider, ({Duration pos, Duration dur})>(
           selector: (_, p) => (pos: p.position, dur: p.duration),
           builder: (context, timing, _) {
             final totalMs = timing.dur.inMilliseconds > 0
@@ -2548,6 +2610,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       onDoubleTapDown: (details) =>
           _lastDoubleTapLocal = details.localPosition,
       onDoubleTap: () {
+        // Live radio: no seek/like gestures on the artwork.
+        if (player.isLiveRadio) return;
         final tapX = _lastDoubleTapLocal?.dx ?? (boxW / 2);
         final ratio = (tapX / boxW).clamp(0.0, 1.0);
 

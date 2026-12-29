@@ -3140,6 +3140,8 @@ void main() {
     expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
     expect(find.text('All'), findsOneWidget);
     expect(find.text('Relax'), findsOneWidget);
+    expect(find.text('Live Radio'), findsOneWidget);
+    expect(find.text('Malayalam FM & India'), findsOneWidget);
 
     expect(find.text('Quick picks'), findsOneWidget);
     expect(find.text('Midnight Drift'), findsOneWidget);

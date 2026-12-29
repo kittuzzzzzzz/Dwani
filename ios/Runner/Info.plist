@@ -32,6 +32,10 @@
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
+		<!-- Live radio: many community FM streams are HTTP-only.
+		     Media-only exception; other ATS rules still apply. -->
+		<key>NSAllowsArbitraryLoadsForMedia</key>
+		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>

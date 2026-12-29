@@ -25,6 +25,7 @@ import '../services/home_widget_service.dart';
 import '../services/jiosaavn_service.dart';
 import '../services/lossless_module_service.dart';
 import '../services/listening_stats.dart';
+import '../services/live_radio.dart';
 import '../services/loudness_normalization.dart';
 import '../services/playlist_import.dart';
 import '../services/lyrics_romanizer.dart';
@@ -1579,6 +1580,50 @@ class DwaniPlayerProvider extends ChangeNotifier {
   /// itself is not persisted, so neither is this.
   final Set<String> _autoplayQueueIds = {};
 
+  // ---- Live radio ----
+  // A station plays as a one-item pseudo-track queue so the mini
+  // player, now-playing screen and background notification work
+  // unchanged. The queue the user had before tuning in is saved and
+  // restored (paused) by stopLiveRadio(), and every queue-advance /
+  // seek / stream-recovery path checks isLiveRadio first so a live
+  // stream can never be treated as a seekable song.
+  RadioStation? _liveStation;
+  String? _liveNowPlaying;
+  List<SongItem>? _savedQueueBeforeRadio;
+  int _savedIndexBeforeRadio = -1;
+  Set<String> _savedAutoplayIdsBeforeRadio = {};
+  List<String> _liveStreamUrls = [];
+  int _liveStreamUrlIndex = 0;
+
+  bool get isLiveRadio => _liveStation != null;
+  RadioStation? get liveStation => _liveStation;
+
+  /// ICY stream title ("Artist - Song") when the station sends one.
+  String? get liveNowPlaying => _liveNowPlaying;
+
+  /// Test hook replacing the Radio Browser click-count call.
+  @visibleForTesting
+  Future<String?> Function(RadioStation station)? debugLiveClickRegistrar;
+
+  @visibleForTesting
+  void debugSetLiveRadio(RadioStation station, {String? nowPlaying}) {
+    if (_liveStation == null) {
+      _savedQueueBeforeRadio = List.of(_queue);
+      _savedIndexBeforeRadio = _currentIndex;
+      _savedAutoplayIdsBeforeRadio = Set.of(_autoplayQueueIds);
+    }
+    _liveStation = station;
+    _liveNowPlaying = nowPlaying;
+    _liveStreamUrls = station.streamUrls;
+    _liveStreamUrlIndex = 0;
+    _queue
+      ..clear()
+      ..add(station.toSongItem(nowPlaying: nowPlaying));
+    _currentIndex = 0;
+    _duration = Duration.zero;
+    notifyListeners();
+  }
+
   bool _isPlaying = false;
   bool _isLoading = false;
   bool _shuffle = false;
@@ -1944,6 +1989,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         playedIds: [selected.first.videoId],
       );
       _shuffle = false;
+      _exitLiveRadioForQueuePlayback();
       _autoplayQueueIds.clear();
       _queue
         ..clear()
@@ -2431,8 +2477,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
   // track that skipNext()/autoplay cannot produce (e.g. shuffle with a
   // single-song queue and repeat off: there is no next track, so autoplay
   // is free to append radio tracks instead of being blocked forever).
-  bool get hasNext => _resolveNextIndex() != null;
-  bool get hasPrevious => _queue.isNotEmpty && _currentIndex > 0;
+  bool get hasNext => !isLiveRadio && _resolveNextIndex() != null;
+  bool get hasPrevious =>
+      !isLiveRadio && _queue.isNotEmpty && _currentIndex > 0;
 
   void _syncQueueToHandler() {
     DwaniAudioHandler.instance?.updateQueueItems(_queue);
@@ -2444,7 +2491,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         song: currentSong,
         isPlaying: _isPlaying,
         hasNext: hasNext,
-        hasPrevious: _queue.isNotEmpty,
+        hasPrevious: _queue.isNotEmpty && !isLiveRadio,
       ),
     );
     unawaited(_syncHomeWidget());
@@ -2470,7 +2517,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
       bufferedPosition: _bufferedPosition,
       queueIndex: _currentIndex >= 0 ? _currentIndex : null,
       hasNext: hasNext,
-      hasPrevious: _queue.isNotEmpty,
+      hasPrevious: _queue.isNotEmpty && !isLiveRadio,
+      isLive: isLiveRadio,
     );
   }
 
@@ -2587,6 +2635,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
   Future<void> stopPlayback() async {
     _pausedByAudioFocus = false;
     endAiDj();
+    _liveStation = null;
+    _liveNowPlaying = null;
+    _liveStreamUrls = [];
+    _savedQueueBeforeRadio = null;
+    _savedIndexBeforeRadio = -1;
+    _savedAutoplayIdsBeforeRadio = {};
     _clearSleepTimer();
     _wantsPlayback = false;
     // Invalidate any in-flight track load so it cannot start playing after
@@ -2729,6 +2783,15 @@ class DwaniPlayerProvider extends ChangeNotifier {
           _consecutiveStreamFailures = 0;
         }
         if (state.processingState == ja.ProcessingState.completed &&
+            isLiveRadio &&
+            _wantsPlayback &&
+            !_isLoading) {
+          // A live stream should never "complete"; the station
+          // dropped us. Try the alternate URL / report clearly.
+          unawaited(
+            _handleLiveStreamFailure(_loadGeneration, error: 'stream ended'),
+          );
+        } else if (state.processingState == ja.ProcessingState.completed &&
             _completedGen != _loadGeneration &&
             !_isLoading) {
           _completedGen = _loadGeneration;
@@ -2756,6 +2819,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
     _playerSubs.add(
       player.durationStream.listen((dur) {
+        if (isLiveRadio) return;
         if (dur != null && dur > Duration.zero) {
           _duration = dur;
           final song = currentSong;
@@ -2775,6 +2839,30 @@ class DwaniPlayerProvider extends ChangeNotifier {
           _onStreamPlaybackFailure(currentSong, _loadGeneration, error: e);
         },
       ),
+    );
+
+    // ICY metadata: many MP3/AAC stations broadcast the current
+    // song as the stream title. Surface it as the artist line and
+    // in the background notification; HLS stations usually send
+    // none, in which case the station subtitle stays.
+    _playerSubs.add(
+      player.icyMetadataStream.listen((metadata) {
+        if (_disposed || !isLiveRadio) return;
+        final title = metadata?.info?.title?.trim();
+        if (title == null || title.isEmpty || title == _liveNowPlaying) {
+          return;
+        }
+        _liveNowPlaying = title;
+        final station = _liveStation!;
+        if (_queue.isNotEmpty) {
+          _queue[0] = station.toSongItem(nowPlaying: title);
+        }
+        DwaniAudioHandler.instance?.updateNowPlaying(
+          station.toSongItem(nowPlaying: title),
+        );
+        notifyListeners();
+        _syncBackgroundNotification();
+      }),
     );
   }
 
@@ -2832,7 +2920,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   void _evaluatePlaybackTransitions(Duration pos) {
-    if (_disposed || !_isPlaying || _isLoading) {
+    if (_disposed || !_isPlaying || _isLoading || isLiveRadio) {
       return;
     }
     final remaining = _duration - pos;
@@ -3171,6 +3259,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   void _onFallbackCompleteEvent() {
+    if (isLiveRadio) {
+      if (!_disposed && !_isLoading && _wantsPlayback) {
+        unawaited(
+          _handleLiveStreamFailure(_loadGeneration, error: 'stream ended'),
+        );
+      }
+      return;
+    }
     if (_disposed || _isLoading || _completedGen == _loadGeneration) {
       return;
     }
@@ -3250,6 +3346,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }) async {
     // Playing something manually ends any AI DJ session.
     endAiDj();
+    _exitLiveRadioForQueuePlayback();
     _cancelSleepTimerForManualAction();
     if (newQueue != null && newQueue.isNotEmpty) {
       _autoplayQueueIds.clear();
@@ -3285,6 +3382,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }) async {
     if (songs.isEmpty) return;
     endAiDj();
+    _exitLiveRadioForQueuePlayback();
     _cancelSleepTimerForManualAction();
     final list = List<SongItem>.from(songs);
     if (shuffled) {
@@ -3304,6 +3402,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> startRadio(SongItem song) async {
     endAiDj();
+    _exitLiveRadioForQueuePlayback();
     _cancelSleepTimerForManualAction();
     _autoplayQueueIds.clear();
     _queue
@@ -3313,6 +3412,276 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _syncQueueToHandler();
     await _startCurrentTrack();
     await _appendRadioTracks(song.videoId);
+  }
+
+  // ==================== LIVE RADIO ====================
+
+  /// Tunes in to [station] on the existing player. The current
+  /// queue is saved and restored by [stopLiveRadio]; tuning to
+  /// another station keeps the originally saved queue.
+  /// [clickRegistrar] counts the play with Radio Browser (its
+  /// requested etiquette) and may return an extra resolved stream
+  /// URL, kept as a further alternate. It runs in parallel and can
+  /// never block or break playback.
+  Future<void> playLiveStation(
+    RadioStation station, {
+    Future<String?> Function(RadioStation station)? clickRegistrar,
+  }) async {
+    endAiDj();
+    _cancelSleepTimerForManualAction();
+    if (!isLiveRadio) {
+      _savedQueueBeforeRadio = List.of(_queue);
+      _savedIndexBeforeRadio = _currentIndex;
+      _savedAutoplayIdsBeforeRadio = Set.of(_autoplayQueueIds);
+    }
+    _liveStation = station;
+    _liveNowPlaying = null;
+    _liveStreamUrls = station.streamUrls;
+    _liveStreamUrlIndex = 0;
+    _autoplayQueueIds.clear();
+    _queue
+      ..clear()
+      ..add(station.toSongItem());
+    _currentIndex = 0;
+    _syncQueueToHandler();
+
+    final registrar = clickRegistrar ?? debugLiveClickRegistrar;
+    if (registrar != null) {
+      unawaited(
+        registrar(station).then((resolved) {
+          if (_disposed || _liveStation?.id != station.id) return;
+          if (resolved != null &&
+              resolved.isNotEmpty &&
+              !_liveStreamUrls.contains(resolved)) {
+            _liveStreamUrls = [..._liveStreamUrls, resolved];
+          }
+        }).catchError((Object _) {}),
+      );
+    }
+    await _startLiveStream();
+  }
+
+  /// Stops the live stream and restores the queue that was playing
+  /// before tuning in (paused, at its previous position in the
+  /// queue). With no saved queue the player simply goes idle.
+  Future<void> stopLiveRadio() async {
+    if (!isLiveRadio) return;
+    _cancelSleepTimerForManualAction();
+    _wantsPlayback = false;
+    _loadGeneration++;
+    _inStreamSetup = false;
+    _cancelCrossfade(stopOutgoing: true);
+    _cancelStallWatchdog();
+    _liveStation = null;
+    _liveNowPlaying = null;
+    _liveStreamUrls = [];
+    _liveStreamUrlIndex = 0;
+    _isLoading = false;
+    _isPlaying = false;
+    _errorMessage = null;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _lyrics = null;
+    _isLoadingLyrics = false;
+    _animatedCoverArt = null;
+    final saved = _savedQueueBeforeRadio ?? const <SongItem>[];
+    _queue
+      ..clear()
+      ..addAll(saved);
+    _currentIndex = saved.isEmpty
+        ? -1
+        : _savedIndexBeforeRadio.clamp(0, saved.length - 1);
+    _autoplayQueueIds
+      ..clear()
+      ..addAll(_savedAutoplayIdsBeforeRadio);
+    _savedQueueBeforeRadio = null;
+    _savedIndexBeforeRadio = -1;
+    _savedAutoplayIdsBeforeRadio = {};
+    if (_useJustAudio) {
+      await _justPlayer?.stop();
+    } else {
+      await _fallbackPlayer?.stop();
+    }
+    final restored = currentSong;
+    if (restored != null) {
+      DwaniAudioHandler.instance?.updateNowPlaying(restored);
+    }
+    _syncQueueToHandler();
+    notifyListeners();
+    _syncBackgroundNotification();
+  }
+
+  /// The user explicitly queued songs again: live mode ends and the
+  /// saved queue is discarded (the new queue replaces it anyway).
+  void _exitLiveRadioForQueuePlayback() {
+    if (!isLiveRadio) return;
+    _liveStation = null;
+    _liveNowPlaying = null;
+    _liveStreamUrls = [];
+    _liveStreamUrlIndex = 0;
+    _savedQueueBeforeRadio = null;
+    _savedIndexBeforeRadio = -1;
+    _savedAutoplayIdsBeforeRadio = {};
+    _duration = Duration.zero;
+  }
+
+  Future<void> _startLiveStream() async {
+    final station = _liveStation;
+    if (station == null) return;
+    if (_liveStreamUrls.isEmpty) {
+      _isLoading = false;
+      _isPlaying = false;
+      _errorMessage =
+          '"${station.name}" has no playable stream URL in the directory.';
+      notifyListeners();
+      _syncBackgroundNotification();
+      return;
+    }
+    _wantsPlayback = true;
+    _cancelCrossfade(stopOutgoing: true);
+    _normRampTimer?.cancel();
+    _currentLoudnessDb = null;
+    _appliedNormGainDb = 0.0;
+    final gen = ++_loadGeneration;
+    final metaGen = ++_trackMetadataGen;
+    _inStreamSetup = true;
+    _completedGen = -1;
+    _pausedByAudioFocus = false;
+    _isLoading = true;
+    _errorMessage = null;
+    _position = Duration.zero;
+    _bufferedPosition = Duration.zero;
+    _duration = Duration.zero;
+    _lyrics = null;
+    _isLoadingLyrics = false;
+    _animatedCoverArt = null;
+    _isLoadingAnimatedCover = false;
+    _activeStreamInfo = null;
+    notifyListeners();
+
+    final song = station.toSongItem(nowPlaying: _liveNowPlaying);
+    DwaniAudioHandler.instance?.updateNowPlaying(song);
+    _syncBackgroundNotification();
+    unawaited(_extractDominantColor(song, metaGen));
+    if (settings.backgroundPlayEnabled) {
+      unawaited(
+        BackgroundPlaybackService.instance.requestNotificationPermission(),
+      );
+    }
+
+    try {
+      await _ensurePlayerInitialized();
+      if (_disposed || gen != _loadGeneration || !isLiveRadio) return;
+      if (_isOffline) {
+        throw const RadioBrowserException(
+          'Live radio needs an internet connection. '
+          'Turn off Offline Mode to tune in.',
+        );
+      }
+      final url = _liveStreamUrls[_liveStreamUrlIndex];
+      if (_useJustAudio) {
+        unawaited(_audioSession?.setActive(true));
+        await _justPlayer?.stop();
+        if (_disposed || gen != _loadGeneration) return;
+        final uri = Uri.parse(url);
+        final isHls = station.isHlsStream ||
+            uri.path.toLowerCase().endsWith('.m3u8');
+        const headers = {
+          'User-Agent': RadioBrowserClient.userAgent,
+          'Icy-MetaData': '1',
+        };
+        final source = isHls
+            ? ja.HlsAudioSource(uri, headers: headers)
+            : ja.AudioSource.uri(uri, headers: headers);
+        _armStallWatchdog(gen);
+        await _justPlayer!.setAudioSource(source);
+        if (_disposed || gen != _loadGeneration) return;
+        _inStreamSetup = false;
+        _isLoading = false;
+        notifyListeners();
+        _syncBackgroundNotification();
+        if (_honourPauseIntent()) return;
+        unawaited(
+          _justPlayer!.play().catchError((Object e) {
+            unawaited(_handleLiveStreamFailure(gen, error: e));
+          }),
+        );
+      } else {
+        // Windows/Linux fallback engine (audioplayers): MP3/AAC
+        // streams play directly; HLS depends on the platform codec.
+        await _fallbackPlayer?.stop();
+        if (_disposed || gen != _loadGeneration) return;
+        _armStallWatchdog(gen);
+        await _fallbackPlayer!.setSource(
+          UrlSource(url, mimeType: _liveMimeType(station, url)),
+        );
+        if (_disposed || gen != _loadGeneration) return;
+        _inStreamSetup = false;
+        if (_honourPauseIntent()) return;
+        await _fallbackPlayer!.resume();
+        if (_disposed || gen != _loadGeneration) return;
+        _isLoading = false;
+        notifyListeners();
+        _syncBackgroundNotification();
+      }
+    } catch (e) {
+      if (_disposed || gen != _loadGeneration) return;
+      _inStreamSetup = false;
+      if (!_wantsPlayback) {
+        _isLoading = false;
+        _isPlaying = false;
+        notifyListeners();
+        _syncBackgroundNotification();
+        return;
+      }
+      await _handleLiveStreamFailure(gen, error: e);
+    } finally {
+      if (gen == _loadGeneration) _inStreamSetup = false;
+    }
+  }
+
+  static String? _liveMimeType(RadioStation station, String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    final codec = station.codec.toUpperCase();
+    if (path.endsWith('.m3u8') || codec.contains('HLS')) {
+      return 'application/x-mpegURL';
+    }
+    if (path.endsWith('.aac') || codec.contains('AAC')) return 'audio/aac';
+    if (path.endsWith('.ogg') || codec.contains('OGG')) return 'audio/ogg';
+    if (codec.contains('MP3')) return 'audio/mpeg';
+    return null;
+  }
+
+  /// A live stream failed: try the next alternate URL (raw
+  /// submitted URL, then the click-endpoint resolved URL) before
+  /// giving up with a clear message. The station stays selected so
+  /// Retry / play works, and the saved queue is untouched.
+  Future<void> _handleLiveStreamFailure(int gen, {Object? error}) async {
+    if (_disposed || gen != _loadGeneration || !isLiveRadio) return;
+    if (!_wantsPlayback) return;
+    _cancelStallWatchdog();
+    if (_liveStreamUrlIndex + 1 < _liveStreamUrls.length) {
+      _liveStreamUrlIndex++;
+      if (kDebugMode) {
+        debugPrint(
+          '[live-radio] stream failed, trying alternate '
+          '${_liveStreamUrlIndex + 1}/${_liveStreamUrls.length}',
+        );
+      }
+      await _startLiveStream();
+      return;
+    }
+    _inStreamSetup = false;
+    _isLoading = false;
+    _isPlaying = false;
+    final station = _liveStation!;
+    _errorMessage = error is RadioBrowserException
+        ? error.message
+        : 'Could not play "${station.name}". The station may be '
+            'offline or blocking playback — try again or pick '
+            'another station.';
+    notifyListeners();
+    _syncBackgroundNotification();
   }
 
   Future<void> _appendRadioTracks(String videoId) async {
@@ -3553,6 +3922,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }) {
     if (_disposed || gen != _loadGeneration) return;
     if (!_wantsPlayback) return;
+    if (isLiveRadio) {
+      unawaited(_handleLiveStreamFailure(gen, error: error));
+      return;
+    }
     if (song != null && _canRecoverTrack(song)) {
       unawaited(_triggerStreamRecovery(song, gen, error: error));
       return;
@@ -3621,6 +3994,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
           !_pausedByAudioFocus &&
           !SleepTimerLogic.shouldStopAtTrackEnd(_sleepTimerMode)) {
         timer.cancel();
+        if (isLiveRadio) {
+          unawaited(
+            _handleLiveStreamFailure(gen, error: 'stall watchdog: no progress'),
+          );
+          return;
+        }
         final song = currentSong;
         if (song != null && _canRecoverTrack(song)) {
           unawaited(
@@ -4055,6 +4434,11 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _cancelSleepTimerForManualAction();
     _autoSkipTimer?.cancel();
     _consecutiveStreamFailures = 0;
+    if (isLiveRadio) {
+      _liveStreamUrlIndex = 0;
+      await _startLiveStream();
+      return;
+    }
     final song = currentSong;
     if (song != null) {
       LosslessModuleService.instance.invalidateStreamCache(song.videoId);
@@ -4292,7 +4676,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
       }
     } else {
       _wantsPlayback = true;
-      if (_errorMessage != null) {
+      if (_errorMessage != null && isLiveRadio) {
+        _liveStreamUrlIndex = 0;
+        await _startLiveStream();
+      } else if (_errorMessage != null) {
         await _startCurrentTrack();
       } else if (_useJustAudio) {
         unawaited(_audioSession?.setActive(true));
@@ -4302,9 +4689,17 @@ class DwaniPlayerProvider extends ChangeNotifier {
           return;
         }
         if (player.processingState == ja.ProcessingState.completed) {
+          if (isLiveRadio) {
+            // Rejoin at the live edge instead of seeking a stream.
+            await _startLiveStream();
+            return;
+          }
           await player.seek(Duration.zero);
         }
         unawaited(player.play());
+      } else if (isLiveRadio && _fallbackPlayer == null) {
+        await _startLiveStream();
+        return;
       } else {
         await _fallbackPlayer?.resume();
       }
@@ -4313,6 +4708,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> seekTo(Duration target) async {
+    // Live radio has no seekable timeline.
+    if (isLiveRadio) return;
     if (_sleepTimerMode == SleepTimerMode.endOfTrack && _isSleepFading) {
       final fadeDur = SleepTimerLogic.endOfTrackFadeDuration(
         settings.sleepFadeDuration,
@@ -4350,6 +4747,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> skipNext({bool manual = true}) async {
+    if (isLiveRadio) return;
     final nextIdx = _resolveNextIndex();
     if (nextIdx == null) return;
     if (manual) {
@@ -4378,7 +4776,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> skipPrevious() async {
-    if (_queue.isEmpty) return;
+    if (isLiveRadio || _queue.isEmpty) return;
     if (_position.inSeconds > 4) {
       await seekTo(Duration.zero);
       return;
@@ -4395,7 +4793,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   /// Jump to a queue position without replacing the queue. Unlike
   /// [playCollection] this keeps an active AI DJ session alive.
   Future<void> jumpToQueueIndex(int index) async {
-    if (index < 0 || index >= _queue.length) return;
+    if (isLiveRadio || index < 0 || index >= _queue.length) return;
     _cancelSleepTimerForManualAction();
     _currentIndex = index;
     final session = _djSession;
@@ -4408,17 +4806,30 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   void toggleShuffle() {
+    if (isLiveRadio) return;
     _shuffle = !_shuffle;
     notifyListeners();
   }
 
   void cycleRepeatMode() {
+    if (isLiveRadio) return;
     final nextIndex = (_repeatMode.index + 1) % DwaniRepeatMode.values.length;
     _repeatMode = DwaniRepeatMode.values[nextIndex];
     notifyListeners();
   }
 
   void playNextInQueue(SongItem song) {
+    if (isLiveRadio) {
+      // Queue edits while radio plays land in the saved queue that
+      // stopLiveRadio() restores, never in the pseudo-track queue.
+      final saved = _savedQueueBeforeRadio ??= [];
+      final insertPos =
+          (_savedIndexBeforeRadio + 1).clamp(0, saved.length);
+      saved.insert(insertPos, song);
+      _savedAutoplayIdsBeforeRadio.remove(song.videoId);
+      notifyListeners();
+      return;
+    }
     if (_queue.isEmpty) {
       playSong(song);
       return;
@@ -4433,6 +4844,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   void addToQueue(SongItem song) {
+    if (isLiveRadio) {
+      final saved = _savedQueueBeforeRadio ??= [];
+      saved.add(song);
+      _savedAutoplayIdsBeforeRadio.remove(song.videoId);
+      notifyListeners();
+      return;
+    }
     if (_queue.isEmpty) {
       playSong(song);
       return;
@@ -4448,6 +4866,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   void removeFromQueue(int index) {
+    if (isLiveRadio) return;
     if (index < 0 || index >= _queue.length || index == _currentIndex) return;
     _autoplayQueueIds.remove(_queue[index].videoId);
     _queue.removeAt(index);
@@ -4458,6 +4877,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   void reorderQueue(int oldIndex, int newIndex) {
+    if (isLiveRadio) return;
     if (oldIndex < 0 ||
         oldIndex >= _queue.length ||
         newIndex < 0 ||
@@ -4477,6 +4897,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   /// Bulk-remove queue positions (queue multi-select). The current
   /// track is never removed. Returns how many were removed.
   int removeQueueItems(Set<int> indexes) {
+    if (isLiveRadio) return 0;
     final targets = indexes
         .where((i) => i >= 0 && i < _queue.length && i != _currentIndex)
         .toList()
@@ -4499,6 +4920,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   /// current track, preserving their relative order. The current
   /// track itself is ignored. Returns how many were moved.
   int moveQueueItemsToPlayNext(Set<int> indexes) {
+    if (isLiveRadio) return 0;
     final sorted = indexes
         .where((i) => i >= 0 && i < _queue.length && i != _currentIndex)
         .toList()
