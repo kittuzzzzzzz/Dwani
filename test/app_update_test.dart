@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:dwani_music/providers/dwani_provider.dart';
@@ -17,6 +18,10 @@ import 'package:dwani_music/services/app_update_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+  });
 
   const updaterChannel =
       MethodChannel('com.music.dwani.dwani_music/app_updater');
@@ -277,6 +282,7 @@ void main() {
           jsonEncode({
             'version': '1.0.2',
             'apkUrl': 'https://updates.dwani.app/dwani-1.0.2.apk',
+            'sha256': sha256.convert(apkBytes).toString(),
           }),
           200,
         );

@@ -12,6 +12,7 @@ import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../services/audio_visualizer_service.dart';
 import '../services/lyrics_service.dart';
+import '../services/sleep_timer.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/animated_cover_artwork.dart';
 import '../widgets/artwork_image.dart';
@@ -135,6 +136,17 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         context.select<DwaniPlayerProvider, String?>((p) => p.errorMessage);
     final sleepRemaining =
         context.select<DwaniPlayerProvider, Duration?>((p) => p.sleepRemaining);
+    final sleepTimerMode = context
+        .select<DwaniPlayerProvider, SleepTimerMode>((p) => p.sleepTimerMode);
+    final isSleepFading =
+        context.select<DwaniPlayerProvider, bool>((p) => p.isSleepFading);
+    final sleepLabel = isSleepFading
+        ? 'Sleep fading out…'
+        : sleepTimerMode == SleepTimerMode.endOfTrack
+            ? 'Sleep after this song'
+            : sleepRemaining != null
+                ? 'Sleep in ${_formatDuration(sleepRemaining)}'
+                : null;
     final queueLength =
         context.select<DwaniPlayerProvider, int>((p) => p.queue.length);
     final hasNext = context.select<DwaniPlayerProvider, bool>((p) => p.hasNext);
@@ -257,7 +269,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   shuffle: shuffle,
                   repeatMode: repeatMode,
                   errorMessage: errorMessage,
-                  sleepRemaining: sleepRemaining,
+                  sleepLabel: sleepLabel,
                   queueLength: queueLength,
                   hasNext: hasNext,
                   isLiked: isLiked,
@@ -276,7 +288,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   shuffle: shuffle,
                   repeatMode: repeatMode,
                   errorMessage: errorMessage,
-                  sleepRemaining: sleepRemaining,
+                  sleepLabel: sleepLabel,
                   queueLength: queueLength,
                   hasNext: hasNext,
                   isLiked: isLiked,
@@ -301,7 +313,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required bool shuffle,
     required DwaniRepeatMode repeatMode,
     required String? errorMessage,
-    required Duration? sleepRemaining,
+    required String? sleepLabel,
     required int queueLength,
     required bool hasNext,
     required bool isLiked,
@@ -356,11 +368,11 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       color: Colors.white.withValues(alpha: 0.92),
                     ),
                   ),
-                  if (sleepRemaining != null)
+                  if (sleepLabel != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(
-                        'Sleep in ${_formatDuration(sleepRemaining)}',
+                        sleepLabel,
                         style: const TextStyle(
                           fontSize: 10.5,
                           color: Color(0xFF5CEBFF),
@@ -999,7 +1011,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required bool shuffle,
     required DwaniRepeatMode repeatMode,
     required String? errorMessage,
-    required Duration? sleepRemaining,
+    required String? sleepLabel,
     required int queueLength,
     required bool hasNext,
     required bool isLiked,
@@ -1008,8 +1020,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required DwaniLibraryProvider library,
     required DwaniSettingsProvider settings,
   }) {
-    final streamSub = sleepRemaining != null
-        ? '// AUDIO_STREAM_01 • SLEEP ${_formatDuration(sleepRemaining)}'
+    final streamSub = sleepLabel != null
+        ? '// AUDIO_STREAM_01 • ${sleepLabel.toUpperCase()}'
         : '// AUDIO_STREAM_01';
 
     final isCompact = MediaQuery.sizeOf(context).height < 640;
@@ -3300,42 +3312,91 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       const Duration(minutes: 45),
       const Duration(minutes: 60),
     ];
+    final settings = context.read<DwaniSettingsProvider>();
 
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ListTile(
-                title: Text('Sleep Timer',
-                    style: TextStyle(fontWeight: FontWeight.w800)),
-              ),
-              ...options.map(
-                (dur) => ListTile(
-                  leading: const Icon(Icons.timer_outlined),
-                  title: Text('${dur.inMinutes} minutes'),
-                  onTap: () {
-                    player.setSleepTimer(dur);
-                    Navigator.pop(ctx);
-                  },
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const ListTile(
+                  title: Text('Sleep Timer',
+                      style: TextStyle(fontWeight: FontWeight.w800)),
                 ),
-              ),
-              if (player.sleepRemaining != null)
+                ...options.map(
+                  (dur) => ListTile(
+                    leading: const Icon(Icons.timer_outlined),
+                    title: Text('${dur.inMinutes} minutes'),
+                    trailing:
+                        player.sleepTimerMode == SleepTimerMode.duration &&
+                                player.sleepTimerDuration == dur
+                            ? const Icon(Icons.check_rounded)
+                            : null,
+                    onTap: () {
+                      player.setSleepTimer(dur);
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                ),
                 ListTile(
-                  leading: const Icon(Icons.cancel_outlined,
-                      color: Colors.redAccent),
-                  title: const Text('Turn off timer',
-                      style: TextStyle(color: Colors.redAccent)),
+                  leading: const Icon(Icons.bedtime_outlined),
+                  title: const Text('End of song'),
+                  subtitle: const Text(
+                    'Stops when this song finishes. Skipping cancels it.',
+                  ),
+                  trailing: player.stopAfterCurrentSong
+                      ? const Icon(Icons.check_rounded)
+                      : null,
                   onTap: () {
-                    player.setSleepTimer(null);
+                    player.setSleepTimerEndOfTrack();
                     Navigator.pop(ctx);
                   },
                 ),
-            ],
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Text(
+                    'Fade out',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final seconds
+                          in SleepTimerLogic.fadeChoiceSeconds)
+                        ChoiceChip(
+                          label: Text(seconds == 0 ? 'Off' : '${seconds}s'),
+                          selected: settings.sleepFadeSeconds == seconds,
+                          onSelected: (_) async {
+                            await settings.setSleepFadeSeconds(seconds);
+                            setSheetState(() {});
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+                if (player.sleepTimerMode != SleepTimerMode.off)
+                  ListTile(
+                    leading: const Icon(Icons.cancel_outlined,
+                        color: Colors.redAccent),
+                    title: const Text('Turn off timer',
+                        style: TextStyle(color: Colors.redAccent)),
+                    onTap: () {
+                      player.setSleepTimer(null);
+                      Navigator.pop(ctx);
+                    },
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -3387,6 +3448,19 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   _showSleepTimerSheet(context, player);
                 },
               ),
+              if (player.settings.normalizeVolumeEnabled &&
+                  player.currentLoudnessDb != null)
+                ListTile(
+                  leading: const Icon(Icons.graphic_eq_rounded),
+                  title: const Text('Normalize Volume'),
+                  subtitle: Text(
+                    player.normalizationGainDb.abs() < 0.05
+                        ? 'This song is already at the target level'
+                        : 'Adjusted ${player.normalizationGainDb > 0 ? '+' : ''}'
+                            '${player.normalizationGainDb.toStringAsFixed(1)} dB '
+                            'to match other songs',
+                  ),
+                ),
               ListTile(
                 leading: const Icon(Icons.more_horiz_rounded),
                 title: const Text('Song Options'),

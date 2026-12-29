@@ -9,6 +9,8 @@ import '../theme/dwani_theme.dart';
 import '../widgets/app_update_sheet.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
+import '../widgets/offline_banner.dart';
+import '../widgets/song_tile.dart';
 import '../widgets/section_widgets.dart';
 import 'detail_screens.dart';
 import 'ytm_signin_screen.dart';
@@ -30,6 +32,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedMoodIdx = 0;
   String? _lastCountry;
   bool? _lastSignedIn;
+  bool? _lastOffline;
   bool _dismissedSignInBanner = false;
 
   @override
@@ -38,6 +41,22 @@ class _HomeScreenState extends State<HomeScreen> {
     final country = context.watch<DwaniSettingsProvider>().countryCode;
     final auth = context.watch<DwaniAuthProvider>();
     final signedIn = auth.isSignedIn;
+    final offline = maybeWatchSmartDownloads(context)?.isOffline ?? false;
+    if (_lastOffline != offline) {
+      final wasOffline = _lastOffline;
+      _lastOffline = offline;
+      if (offline) {
+        // Stop showing a network spinner; downloads take over the screen.
+        if (_isLoading || _error != null) {
+          setState(() {
+            _isLoading = false;
+            _error = null;
+          });
+        }
+      } else if (wasOffline == true && widget.debugInitialFeed == null) {
+        _loadHome();
+      }
+    }
     if (_lastCountry != country || _lastSignedIn != signedIn) {
       final signedInChanged = _lastSignedIn != signedIn;
       _lastCountry = country;
@@ -67,6 +86,13 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
+    if (maybeReadSmartDownloads(context)?.isOffline ?? false) {
+      setState(() {
+        _isLoading = false;
+        _error = null;
+      });
+      return;
+    }
     final country = context.read<DwaniSettingsProvider>().countryCode;
     final chip = YtMusicService.homeMoodChips[_selectedMoodIdx];
 
@@ -303,6 +329,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(width: 14),
                 ],
               ),
+              const SliverToBoxAdapter(child: OfflineBanner()),
+              if (maybeWatchSmartDownloads(context)?.isOffline ?? false)
+                SliverToBoxAdapter(
+                  child: _OfflineDownloadsSection(library: library),
+                ),
               // Glowing Neon Glass Mood Filter Pills
               SliverToBoxAdapter(
                 child: SizedBox(
@@ -453,11 +484,23 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
               ),
-                if (_selectedMoodIdx == 0)
+                if (_selectedMoodIdx == 0 &&
+                    !(maybeWatchSmartDownloads(context)?.isOffline ?? false))
                   const SliverToBoxAdapter(
                     child: HomePlaylistsSection(),
                   ),
-                if (_isLoading)
+                if (maybeWatchSmartDownloads(context)?.isOffline ?? false)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
+                      child: Text(
+                        'Streaming sections are hidden while offline. '
+                        'Your downloaded songs above play normally.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  )
+                else if (_isLoading)
                   SliverFillRemaining(
                     hasScrollBody: false,
                     child: Center(
@@ -763,3 +806,108 @@ class _GoogleSignInPromptCard extends StatelessWidget {
   }
 }
 
+
+
+/// Downloaded songs, shown prominently on Home while offline.
+class _OfflineDownloadsSection extends StatelessWidget {
+  final DwaniLibraryProvider library;
+
+  const _OfflineDownloadsSection({required this.library});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final glass = DwaniGlassTheme.of(context);
+    final isDark = glass.isDark;
+    final songs = library.downloadedSongs;
+    final player = context.read<DwaniPlayerProvider>();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.download_done_rounded,
+                size: 20,
+                color: glass.accentPrimary,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Your Downloads',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: isDark ? Colors.white : null,
+                ),
+              ),
+              const Spacer(),
+              if (songs.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () =>
+                      player.playCollection(songs, startIndex: 0),
+                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                  label: const Text('Play all'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (songs.isEmpty)
+            AuroraGlassCard(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.cloud_off_rounded,
+                    size: 40,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'No downloads yet',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Download songs or turn on Smart Downloads in '
+                    'Settings to listen offline.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: glass.subtleText,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            AuroraGlassCard(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                children: [
+                  for (int i = 0; i < songs.length && i < 10; i++)
+                    SongTile(
+                      song: songs[i],
+                      onTap: () =>
+                          player.playCollection(songs, startIndex: i),
+                    ),
+                  if (songs.length > 10)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                CollectionDetailScreen.downloads(),
+                          ),
+                        ),
+                        child: Text('See all ${songs.length} downloads'),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

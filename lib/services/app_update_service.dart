@@ -232,6 +232,8 @@ class AppUpdateService extends ChangeNotifier {
   Future<Directory> Function()? debugCacheDirectoryProvider;
   @visibleForTesting
   Future<void> Function(AppReleaseInfo release)? debugOnNotifyUpdateAvailable;
+  @visibleForTesting
+  Future<String?> Function(String filePath)? debugAuthenticodeStatusProvider;
 
   VoidCallback? onOpenUpdateSheetRequested;
 
@@ -338,10 +340,28 @@ class AppUpdateService extends ChangeNotifier {
       );
     }
 
-    var withScheme = trimmed;
-    if (!withScheme.startsWith('http://') &&
-        !withScheme.startsWith('https://')) {
-      withScheme = 'https://$withScheme';
+    // HTTPS only: an explicit non-HTTPS scheme (e.g. http://) is rejected
+    // outright rather than silently upgraded, so a plaintext manifest
+    // source can never be configured. There is no localhost/dev exception:
+    // no local update-server flow exists in this codebase, and a debug
+    // build must not become a downgrade path. Scheme-less input is
+    // treated as an HTTPS host/path.
+    final schemeMatch =
+        RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*)://').firstMatch(trimmed);
+    final String withScheme;
+    if (schemeMatch != null) {
+      if (schemeMatch.group(1)!.toLowerCase() != 'https') {
+        return (
+          endpointUrl: '',
+          type: AppUpdateSourceType.unconfigured,
+          displayInput: trimmed,
+        );
+      }
+      withScheme = trimmed;
+    } else if (trimmed.startsWith('//')) {
+      withScheme = 'https:$trimmed';
+    } else {
+      withScheme = 'https://$trimmed';
     }
 
     final uri = Uri.tryParse(withScheme);
@@ -391,6 +411,98 @@ class AppUpdateService extends ChangeNotifier {
       type: AppUpdateSourceType.customManifest,
       displayInput: uri.toString(),
     );
+  }
+
+  /// True only for an absolute HTTPS URL with a host. Used for the
+  /// manifest endpoint, every redirect hop, and the download URL, for
+  /// both GitHub and custom-manifest sources.
+  static bool isHttpsUrl(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return false;
+    final uri = Uri.tryParse(raw.trim());
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+  }
+
+  /// Normalizes a SHA-256 hex digest (optional `sha256:` prefix, any
+  /// case) or returns null when missing/malformed. A null result means
+  /// the update must be refused: checksum verification is mandatory,
+  /// never optional.
+  static String? normalizeSha256(String? raw) {
+    var value = raw?.trim().toLowerCase() ?? '';
+    if (value.startsWith('sha256:')) {
+      value = value.substring('sha256:'.length).trim();
+    }
+    if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(value)) return null;
+    return value;
+  }
+
+  /// True only when [file] exists and its SHA-256 equals the expected
+  /// (valid) digest. Missing/malformed expected digest => false.
+  static Future<bool> verifyFileSha256(
+      File file, String? expectedSha256) async {
+    final expected = normalizeSha256(expectedSha256);
+    if (expected == null) return false;
+    try {
+      final digest = await sha256.bind(file.openRead()).first;
+      return digest.toString().toLowerCase() == expected;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Whether a Windows Authenticode status proves the file was modified
+  /// after signing. Only `HashMismatch` is unambiguous tampering.
+  /// Dwani's Windows releases are not Authenticode-signed (no signtool /
+  /// certificate step in the installer build or release CI), so a
+  /// legitimate installer reports `NotSigned`; `NotTrusted` can also be
+  /// a self-signed or expired-cert build. Requiring `Valid` would break
+  /// every real update, so HTTPS + mandatory SHA-256 (from the GitHub
+  /// API digest / HTTPS manifest) is the authoritative integrity check
+  /// and this is defense-in-depth against a tampered signed binary.
+  /// Residual gap: a compromised manifest could pair a malicious
+  /// unsigned exe with a matching hash; closing that needs signed
+  /// Windows releases plus a pinned publisher check.
+  static bool isTamperedAuthenticodeStatus(String? status) =>
+      status?.trim().toLowerCase() == 'hashmismatch';
+
+  /// GET that follows redirects manually so every hop is re-validated
+  /// as HTTPS. The default client would silently follow an
+  /// https -> http downgrade redirect, letting a network attacker
+  /// supply both the manifest (with its hash) and the payload.
+  Future<http.StreamedResponse> _sendHttpsGet(
+    Uri uri,
+    Map<String, String> headers, {
+    required Duration timeout,
+  }) async {
+    var current = uri;
+    for (var hop = 0; hop <= 5; hop++) {
+      if (!isHttpsUrl(current.toString())) {
+        throw FormatException(
+          'Refusing non-HTTPS update URL: $current. '
+          'Update sources and downloads must use HTTPS.',
+        );
+      }
+      final request = http.Request('GET', current)
+        ..headers.addAll(headers)
+        ..followRedirects = false;
+      final streamed = await _http.send(request).timeout(timeout);
+      if (streamed.statusCode < 300 || streamed.statusCode >= 400) {
+        return streamed;
+      }
+      final location = streamed.headers['location'];
+      // Drain the redirect body so the connection can be released.
+      try {
+        await streamed.stream.drain<void>();
+      } catch (_) {}
+      if (location == null || location.trim().isEmpty) {
+        throw HttpException(
+          'Update server returned HTTP ${streamed.statusCode} '
+          'without a redirect location.',
+          uri: current,
+        );
+      }
+      current = current.resolve(location.trim());
+    }
+    throw const FormatException('Too many redirects from update server.');
   }
 
   Future<void> loadConfig() async {
@@ -660,8 +772,17 @@ class AppUpdateService extends ChangeNotifier {
           'Accept': 'application/vnd.github+json',
       };
 
-      final response =
-          await _http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (!isHttpsUrl(_resolvedEndpointUrl)) {
+        throw const FormatException(
+          'Update source must use HTTPS. Plain-HTTP update sources are refused.',
+        );
+      }
+      final streamed = await _sendHttpsGet(
+        uri,
+        headers,
+        timeout: const Duration(seconds: 20),
+      );
+      final response = await http.Response.fromStream(streamed);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw HttpException(
           'Update server returned HTTP ${response.statusCode}',
@@ -778,6 +899,27 @@ class AppUpdateService extends ChangeNotifier {
       return false;
     }
 
+    // Same enforcement for GitHub and custom-manifest sources: HTTPS
+    // download URL and a well-formed SHA-256 are both mandatory. A
+    // release without a checksum is refused before any bytes are
+    // fetched, not installed unverified.
+    if (!isHttpsUrl(downloadUrl)) {
+      _status = AppUpdateStatus.error;
+      _errorMessage =
+          'Refusing update download over a non-HTTPS URL. '
+          'Update downloads must use HTTPS.';
+      notifyListeners();
+      return false;
+    }
+    if (normalizeSha256(release.sha256) == null) {
+      _status = AppUpdateStatus.error;
+      _errorMessage =
+          'Refusing update: release is missing a valid SHA-256 checksum, '
+          'so the download cannot be verified.';
+      notifyListeners();
+      return false;
+    }
+
     _cancelRequested = false;
     _status = AppUpdateStatus.downloading;
     _downloadProgress = 0.0;
@@ -800,12 +942,11 @@ class AppUpdateService extends ChangeNotifier {
         await tempFile.delete();
       }
 
-      final request = http.Request('GET', Uri.parse(downloadUrl));
-      request.headers['User-Agent'] =
-          'Dwani-Music/${_currentVersion.versionName}';
-      final streamed = await _http
-          .send(request)
-          .timeout(const Duration(seconds: 30));
+      final streamed = await _sendHttpsGet(
+        Uri.parse(downloadUrl),
+        {'User-Agent': 'Dwani-Music/${_currentVersion.versionName}'},
+        timeout: const Duration(seconds: 30),
+      );
 
       if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
         throw HttpException(
@@ -874,16 +1015,12 @@ class AppUpdateService extends ChangeNotifier {
         }
       }
 
-      // Optional SHA-256 verification
-      final expectedSha = release.sha256?.trim().toLowerCase();
-      if (expectedSha != null && expectedSha.isNotEmpty) {
-        final digest = await sha256.bind(tempFile.openRead()).first;
-        final actualSha = digest.toString().toLowerCase();
-        if (actualSha != expectedSha) {
-          throw const FormatException(
-            'Security verification failed: SHA-256 checksum mismatch.',
-          );
-        }
+      // Mandatory SHA-256 verification (presence/format already
+      // enforced above; a mismatch discards the download).
+      if (!await verifyFileSha256(tempFile, release.sha256)) {
+        throw const FormatException(
+          'Security verification failed: SHA-256 checksum mismatch.',
+        );
       }
 
       if (await targetFile.exists()) {
@@ -963,11 +1100,53 @@ class AppUpdateService extends ChangeNotifier {
     }
   }
 
+  /// Authenticode status of a Windows exe via PowerShell, or null when
+  /// it cannot be determined. The path is passed through the
+  /// environment, never interpolated into the command string.
+  Future<String?> _windowsAuthenticodeStatus(String filePath) async {
+    if (debugAuthenticodeStatusProvider != null) {
+      return debugAuthenticodeStatusProvider!(filePath);
+    }
+    try {
+      final result = await Process.run(
+        'powershell.exe',
+        const [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r'(Get-AuthenticodeSignature -LiteralPath $env:DWANI_UPDATE_FILE).Status.ToString()',
+        ],
+        environment: {'DWANI_UPDATE_FILE': filePath},
+      ).timeout(const Duration(seconds: 20));
+      if (result.exitCode != 0) return null;
+      final status = (result.stdout as String).trim();
+      return status.isEmpty ? null : status;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> installDownloadedUpdate() async {
     final path = _downloadedFilePath;
     if (path == null || path.isEmpty || !await File(path).exists()) {
       _status = AppUpdateStatus.error;
       _errorMessage = 'Update installer file not found. Please download again.';
+      _downloadedFilePath = null;
+      notifyListeners();
+      return false;
+    }
+
+    // Re-verify the on-disk file immediately before install: it may
+    // have been cached by an earlier check or replaced/tampered with
+    // since download, so size/existence alone is never trusted.
+    final release = _availableRelease;
+    if (release == null ||
+        !await verifyFileSha256(File(path), release.sha256)) {
+      _status = AppUpdateStatus.error;
+      _errorMessage =
+          'Security verification failed: downloaded update is missing a '
+          'valid SHA-256 checksum or does not match it. '
+          'Please download again.';
       _downloadedFilePath = null;
       notifyListeners();
       return false;
@@ -1013,6 +1192,24 @@ class AppUpdateService extends ChangeNotifier {
     }
 
     if (!kIsWeb && _platform == TargetPlatform.windows) {
+      // Defense-in-depth on top of the mandatory hash check above:
+      // refuse an exe whose Authenticode signature proves post-signing
+      // tampering. Unsigned (the current release state) is allowed;
+      // see isTamperedAuthenticodeStatus. If the status cannot be
+      // determined, the verified SHA-256 remains the gate.
+      if (path.toLowerCase().endsWith('.exe')) {
+        final sigStatus = await _windowsAuthenticodeStatus(path);
+        if (isTamperedAuthenticodeStatus(sigStatus)) {
+          _status = AppUpdateStatus.error;
+          _errorMessage =
+              'Security verification failed: update installer signature '
+              'is invalid (file modified after signing). '
+              'Please download again.';
+          _downloadedFilePath = null;
+          notifyListeners();
+          return false;
+        }
+      }
       try {
         final lower = path.toLowerCase();
         if (lower.endsWith('.exe') || lower.endsWith('.msix')) {
@@ -1040,7 +1237,8 @@ class AppUpdateService extends ChangeNotifier {
 
   Future<bool> openReleasePage() async {
     final url = _availableRelease?.releasePageUrl ?? _availableRelease?.downloadUrl;
-    if (url == null || url.isEmpty) return false;
+    // Manifest-supplied URLs are only ever opened over HTTPS.
+    if (url == null || url.isEmpty || !isHttpsUrl(url)) return false;
     if (!kIsWeb &&
         (_platform == TargetPlatform.android ||
             _platform == TargetPlatform.iOS)) {
@@ -1296,6 +1494,17 @@ class AppUpdateService extends ChangeNotifier {
           len != release.assetSizeBytes!) {
         return null;
       }
+      // A cached file is only trusted when its SHA-256 matches the
+      // release checksum; matching size alone proves nothing. A
+      // mismatching cache entry is deleted so it can never be
+      // installed later.
+      if (normalizeSha256(release.sha256) == null) return null;
+      if (!await verifyFileSha256(file, release.sha256)) {
+        try {
+          await file.delete();
+        } catch (_) {}
+        return null;
+      }
       return file.path;
     } catch (_) {
       return null;
@@ -1365,6 +1574,7 @@ class AppUpdateService extends ChangeNotifier {
     _incompatibleSignature = false;
     _cancelRequested = false;
     _configLoaded = false;
+    debugAuthenticodeStatusProvider = null;
     notifyListeners();
   }
 }

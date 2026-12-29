@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:dwani_music/main.dart';
@@ -48,6 +49,10 @@ import 'package:dwani_music/widgets/section_widgets.dart';
 import 'package:dwani_music/widgets/song_tile.dart';
 
 void main() {
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
   testWidgets('Dwani app renders main navigation tabs', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final settings = DwaniSettingsProvider();
@@ -2006,6 +2011,7 @@ void main() {
   test('DwaniJioSaavnProvider signs in, persists session, and plays playlists/likes in Dwani',
       () async {
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     final saavn = JioSaavnService.instance;
     saavn.debugClient = MockClient((req) async {
       final call = req.url.queryParameters['__call'];
@@ -8026,6 +8032,7 @@ void main() {
     () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
 
       var refreshCount = 0;
       SpotifyService.instance.debugClient = MockClient((req) async {
@@ -8219,8 +8226,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
       // Verify reload + 401 refresh recovery
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('dwani_spotify_access_token', 'tok_expired');
+      await const FlutterSecureStorage()
+          .write(key: 'dwani_spotify_access_token', value: 'tok_expired');
       final reloaded = DwaniSpotifyProvider();
       await reloaded.load();
       await reloaded.refreshLibrary();
@@ -8369,6 +8376,8 @@ void main() {
       expect(find.byType(SpotifyScreen), findsOneWidget);
       expect(find.text('Connect Spotify'), findsOneWidget);
 
+      SpotifyService.debugStateOverride = 'test_state_123';
+      addTearDown(() => SpotifyService.debugStateOverride = null);
       await tester.tap(find.text('Sign In with Spotify'));
       await tester.pumpAndSettle();
       expect(find.byType(SpotifySignInScreen), findsOneWidget);
@@ -8377,7 +8386,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byType(TextField),
-        'dwani-spotify://callback?code=ui_auth_code_99',
+        'dwani-spotify://callback?code=ui_auth_code_99&state=test_state_123',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Sign In'));
       await tester.pumpAndSettle();

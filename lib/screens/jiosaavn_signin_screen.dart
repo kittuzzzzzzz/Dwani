@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../providers/dwani_provider.dart';
+import '../services/auth_host_allowlist.dart';
 import '../services/jiosaavn_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/aurora_glass.dart';
@@ -51,9 +52,14 @@ class _JioSaavnSignInScreenState extends State<JioSaavnSignInScreen> {
   }
 
   bool _isPostLoginJioSaavnUrl(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null || !uri.host.contains('jiosaavn.com')) return false;
-    final path = uri.path.toLowerCase();
+    // Exact https host (apex/www only, where session cookies are captured),
+    // never a substring check: jiosaavn.com.evil.example must not trigger
+    // cookie capture.
+    if (!jioSaavnCookieCaptureHosts
+        .any((host) => isExactHttpsHost(url, host))) {
+      return false;
+    }
+    final path = Uri.parse(url).path.toLowerCase();
     return !path.startsWith('/login') &&
         !path.startsWith('/signup') &&
         !path.startsWith('/forgot');
@@ -72,6 +78,16 @@ class _JioSaavnSignInScreenState extends State<JioSaavnSignInScreen> {
             if (mounted) {
               setState(() => _progress = progress / 100.0);
             }
+          },
+          // Keep credential entry on jiosaavn.com (or a true subdomain);
+          // lookalike hosts are blocked.
+          onNavigationRequest: (request) {
+            return jioSaavnAuthAllowlist.allowsNavigation(
+                  request.url,
+                  isMainFrame: request.isMainFrame,
+                )
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
           },
           onUrlChange: (change) async {
             final url = change.url ?? '';
@@ -144,8 +160,16 @@ class _JioSaavnSignInScreenState extends State<JioSaavnSignInScreen> {
           {'url': JioSaavnService.webOrigin},
         );
       }
+      // document.cookie belongs to whatever page is currently loaded, so
+      // only read it while the WebView is exactly on an https JioSaavn
+      // capture host. (The native channel above is queried for the fixed
+      // JioSaavnService.webOrigin, so its result is origin-scoped by the
+      // platform cookie store.)
+      final currentUrl = await _webController?.currentUrl();
       if ((cookies == null || !JioSaavnService.hasSessionCookie(cookies)) &&
-          _webController != null) {
+          _webController != null &&
+          jioSaavnCookieCaptureHosts
+              .any((host) => isExactHttpsHost(currentUrl, host))) {
         final jsCookies = await _webController!
             .runJavaScriptReturningResult('document.cookie');
         final raw = jsCookies.toString();

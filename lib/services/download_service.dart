@@ -9,7 +9,78 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
 import 'lossless_module_service.dart';
+import 'smart_downloads.dart';
 import 'ytmusic_service.dart';
+
+export 'smart_downloads.dart' show DownloadOrigin;
+
+/// Thrown when a download is removed/cancelled while still in flight.
+class DownloadCancelledException implements Exception {
+  final String videoId;
+  const DownloadCancelledException(this.videoId);
+
+  @override
+  String toString() => 'Download cancelled for $videoId';
+}
+
+/// Parsed `Content-Range: bytes <start>-<end>/<total>` header.
+/// [total] is null when the server sends `*`.
+class ContentRange {
+  final int start;
+  final int end;
+  final int? total;
+
+  const ContentRange({required this.start, required this.end, this.total});
+
+  int get length => end - start + 1;
+
+  static ContentRange? tryParse(String? header) {
+    if (header == null) return null;
+    final match = RegExp(
+      r'^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$',
+      caseSensitive: false,
+    ).firstMatch(header);
+    if (match == null) return null;
+    final start = int.tryParse(match.group(1)!);
+    final end = int.tryParse(match.group(2)!);
+    if (start == null || end == null || end < start) return null;
+    final totalRaw = match.group(3)!;
+    final total = totalRaw == '*' ? null : int.tryParse(totalRaw);
+    if (totalRaw != '*' && (total == null || total <= end)) return null;
+    return ContentRange(start: start, end: end, total: total);
+  }
+}
+
+/// Sanity check on the first bytes of a downloaded file.
+///
+/// Returns false only when the payload is clearly not audio — an HTML/JSON/
+/// text error page served with a 200 status. Known audio signatures pass,
+/// and unknown binary also passes: container variants are too varied to
+/// reject on absence of a signature alone, and size/range validation is the
+/// primary integrity gate.
+bool looksLikeAudioPayload(List<int> head) {
+  if (head.isEmpty) return false;
+  // Skip a UTF-8 BOM and leading whitespace before sniffing for text.
+  var i = 0;
+  if (head.length >= 3 &&
+      head[0] == 0xEF &&
+      head[1] == 0xBB &&
+      head[2] == 0xBF) {
+    i = 3;
+  }
+  while (i < head.length &&
+      (head[i] == 0x20 ||
+          head[i] == 0x09 ||
+          head[i] == 0x0A ||
+          head[i] == 0x0D)) {
+    i++;
+  }
+  if (i >= head.length) return false;
+  final first = head[i];
+  // '<' (HTML/XML), '{' / '[' (JSON) — an error page, not audio.
+  if (first == 0x3C || first == 0x7B || first == 0x5B) return false;
+  return true;
+}
 
 class DownloadedSong {
   final SongItem song;
@@ -23,6 +94,11 @@ class DownloadedSong {
   final int? channels;
   final int downloadedAtMs;
 
+  /// Whether the user downloaded this manually or Smart Downloads added it.
+  /// Legacy entries (saved before this field) decode as
+  /// [DownloadOrigin.manual] and are never auto-evicted.
+  final DownloadOrigin origin;
+
   const DownloadedSong({
     required this.song,
     required this.filePath,
@@ -34,6 +110,7 @@ class DownloadedSong {
     this.bitDepth,
     this.channels,
     required this.downloadedAtMs,
+    this.origin = DownloadOrigin.manual,
   });
 
   String get formattedSize => formatByteSize(fileSizeBytes);
@@ -52,30 +129,47 @@ class DownloadedSong {
   }
 
   Map<String, dynamic> toJson() => {
-        'song': song.toJson(),
-        'filePath': filePath,
-        'fileSizeBytes': fileSizeBytes,
-        'mimeType': mimeType,
-        'codec': codec,
-        'bitrateBps': bitrateBps,
-        'sampleRateHz': sampleRateHz,
-        'bitDepth': bitDepth,
-        'channels': channels,
-        'downloadedAtMs': downloadedAtMs,
-      };
+    'song': song.toJson(),
+    'filePath': filePath,
+    'fileSizeBytes': fileSizeBytes,
+    'mimeType': mimeType,
+    'codec': codec,
+    'bitrateBps': bitrateBps,
+    'sampleRateHz': sampleRateHz,
+    'bitDepth': bitDepth,
+    'channels': channels,
+    'downloadedAtMs': downloadedAtMs,
+    'origin': origin.name,
+  };
 
   factory DownloadedSong.fromJson(Map<String, dynamic> json) => DownloadedSong(
-        song: SongItem.fromJson(json['song'] as Map<String, dynamic>),
-        filePath: json['filePath'] as String? ?? '',
-        fileSizeBytes: (json['fileSizeBytes'] as num?)?.toInt() ?? 0,
-        mimeType: json['mimeType'] as String? ?? 'audio/mp4',
-        codec: json['codec'] as String?,
-        bitrateBps: (json['bitrateBps'] as num?)?.toInt(),
-        sampleRateHz: (json['sampleRateHz'] as num?)?.toInt(),
-        bitDepth: (json['bitDepth'] as num?)?.toInt(),
-        channels: (json['channels'] as num?)?.toInt(),
-        downloadedAtMs: (json['downloadedAtMs'] as num?)?.toInt() ?? 0,
+    song: SongItem.fromJson(json['song'] as Map<String, dynamic>),
+    filePath: json['filePath'] as String? ?? '',
+    fileSizeBytes: (json['fileSizeBytes'] as num?)?.toInt() ?? 0,
+    mimeType: json['mimeType'] as String? ?? 'audio/mp4',
+    codec: json['codec'] as String?,
+    bitrateBps: (json['bitrateBps'] as num?)?.toInt(),
+    sampleRateHz: (json['sampleRateHz'] as num?)?.toInt(),
+    bitDepth: (json['bitDepth'] as num?)?.toInt(),
+    channels: (json['channels'] as num?)?.toInt(),
+    downloadedAtMs: (json['downloadedAtMs'] as num?)?.toInt() ?? 0,
+    origin: DownloadOrigin.fromName(json['origin'] as String?),
+  );
+
+  /// Guarded decode: returns null for a single corrupt entry instead of
+  /// throwing and wiping the whole download library.
+  static DownloadedSong? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    try {
+      final entry = DownloadedSong.fromJson(
+        raw.map((k, v) => MapEntry(k.toString(), v)),
       );
+      if (entry.song.videoId.isEmpty || entry.filePath.isEmpty) return null;
+      return entry;
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 class DownloadService {
@@ -83,6 +177,12 @@ class DownloadService {
   static final DownloadService instance = DownloadService._();
 
   static const String _prefDownloads = 'dwani_downloaded_songs';
+  static const int _chunkBytes = 512 * 1024;
+  static const Duration _headerTimeout = Duration(seconds: 30);
+
+  /// Max gap between body chunks before a download is treated as stalled.
+  @visibleForTesting
+  Duration debugIdleTimeout = const Duration(seconds: 30);
 
   final http.Client _client = http.Client();
   @visibleForTesting
@@ -91,11 +191,16 @@ class DownloadService {
   Future<Directory> Function()? debugDirectoryProvider;
   @visibleForTesting
   Future<AudioStreamInfo> Function(SongItem song, AudioQualityTier quality)?
-      debugStreamResolver;
+  debugStreamResolver;
 
   final Map<String, DownloadedSong> _downloads = {};
   final Map<String, double> _progress = {};
   final Map<String, Future<DownloadedSong>> _inFlight = {};
+
+  /// videoIds whose in-flight download was removed by the user. Checked
+  /// during transfer and before the entry is committed, so removing a song
+  /// mid-download is not undone when the transfer finishes.
+  final Set<String> _cancelled = {};
 
   http.Client get _http => debugClient ?? _client;
 
@@ -105,7 +210,8 @@ class DownloadService {
     return List.unmodifiable(list);
   }
 
-  List<SongItem> get songs => entries.map((e) => e.song).toList(growable: false);
+  List<SongItem> get songs =>
+      entries.map((e) => e.song).toList(growable: false);
 
   int get totalBytes =>
       _downloads.values.fold(0, (sum, e) => sum + e.fileSizeBytes);
@@ -133,22 +239,29 @@ class DownloadService {
     final raw = prefs.getString(_prefDownloads);
     _downloads.clear();
     if (raw == null || raw.isEmpty) return;
+    Object? decoded;
     try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      var changed = false;
-      for (final item in list) {
-        final entry = DownloadedSong.fromJson(item as Map<String, dynamic>);
-        if (entry.filePath.isNotEmpty && File(entry.filePath).existsSync()) {
-          _downloads[entry.song.videoId] = entry;
-        } else {
-          changed = true;
-        }
-      }
-      if (changed) {
-        await _persist();
-      }
+      decoded = jsonDecode(raw);
     } catch (_) {
-      _downloads.clear();
+      return;
+    }
+    if (decoded is! List) return;
+    var changed = false;
+    for (final item in decoded) {
+      // Per-entry guard: one corrupt entry must not wipe the library.
+      final entry = DownloadedSong.tryFromJson(item);
+      if (entry == null) {
+        changed = true;
+        continue;
+      }
+      if (File(entry.filePath).existsSync()) {
+        _downloads[entry.song.videoId] = entry;
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _persist();
     }
   }
 
@@ -219,7 +332,15 @@ class DownloadService {
       return 'm4a';
     }
     final path = Uri.tryParse(info.url)?.path.toLowerCase() ?? '';
-    for (final ext in const ['m4a', 'mp4', 'webm', 'mp3', 'flac', 'wav', 'ogg']) {
+    for (final ext in const [
+      'm4a',
+      'mp4',
+      'webm',
+      'mp3',
+      'flac',
+      'wav',
+      'ogg',
+    ]) {
       if (path.endsWith('.$ext')) return ext == 'mp4' ? 'm4a' : ext;
     }
     return 'm4a';
@@ -234,35 +355,45 @@ class DownloadService {
     SongItem song, {
     AudioQualityTier quality = AudioQualityTier.lossless,
     AudioFormatPreference format = AudioFormatPreference.auto,
+    DownloadOrigin origin = DownloadOrigin.manual,
     void Function(double progress)? onProgress,
   }) {
     final existingFuture = _inFlight[song.videoId];
     if (existingFuture != null) return existingFuture;
 
+    _cancelled.remove(song.videoId);
     final future = _performDownload(
       song,
       quality: quality,
       format: format,
+      origin: origin,
       onProgress: onProgress,
     );
     _inFlight[song.videoId] = future;
-    future.whenComplete(() => _inFlight.remove(song.videoId));
+    // Listen for cleanup without creating an unhandled-error future:
+    // whenComplete() alone derives a future nobody listens to, so every
+    // failed download used to surface as an unhandled async error.
+    unawaited(
+      future.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+        if (identical(_inFlight[song.videoId], future)) {
+          _inFlight.remove(song.videoId);
+        }
+      }),
+    );
     return future;
   }
 
-  static int? _parseTotalFromContentRange(String? contentRange) {
-    if (contentRange == null) return null;
-    final slash = contentRange.lastIndexOf('/');
-    if (slash < 0 || slash + 1 >= contentRange.length) return null;
-    final tail = contentRange.substring(slash + 1).trim();
-    if (tail == '*') return null;
-    return int.tryParse(tail);
+  void _throwIfCancelled(String videoId) {
+    if (_cancelled.contains(videoId)) {
+      throw DownloadCancelledException(videoId);
+    }
   }
 
   Future<DownloadedSong> _performDownload(
     SongItem song, {
     required AudioQualityTier quality,
     required AudioFormatPreference format,
+    required DownloadOrigin origin,
     void Function(double progress)? onProgress,
   }) async {
     _progress[song.videoId] = 0.0;
@@ -271,6 +402,7 @@ class DownloadService {
     File? partFile;
     try {
       final info = await _resolveStream(song, quality, format);
+      _throwIfCancelled(song.videoId);
       final dir = await _resolveDownloadDirectory();
       final ext = _extensionFor(info);
       final stem = _safeFileStem(song.videoId);
@@ -280,75 +412,158 @@ class DownloadService {
         await partFile.delete();
       }
 
-      const chunkBytes = 512 * 1024;
-      final firstReq = http.Request('GET', Uri.parse(info.url))
-        ..headers.addAll(info.headers)
-        ..headers['Range'] = 'bytes=0-${chunkBytes - 1}';
+      var receivedBytes = 0;
+      int? totalBytes;
+      IOSink? sink;
 
-      final firstResp = await _http
-          .send(firstReq)
-          .timeout(const Duration(seconds: 30));
-
-      if (firstResp.statusCode < 200 || firstResp.statusCode >= 300) {
-        final sub = firstResp.stream.listen((_) {});
-        await sub.cancel();
-        throw Exception('Download failed (HTTP ${firstResp.statusCode})');
+      void reportProgress() {
+        final total = totalBytes;
+        if (total != null && total > 0) {
+          final p = (receivedBytes / total).clamp(0.0, 1.0);
+          _progress[song.videoId] = p;
+          onProgress?.call(p);
+        }
       }
 
-      final totalFromRange =
-          _parseTotalFromContentRange(firstResp.headers['content-range']);
-      final totalBytes = totalFromRange ?? firstResp.contentLength ?? 0;
-      var receivedBytes = 0;
-      final sink = partFile.openWrite();
-      try {
-        await for (final chunk in firstResp.stream) {
-          sink.add(chunk);
-          receivedBytes += chunk.length;
-          if (totalBytes > 0) {
-            final p = (receivedBytes / totalBytes).clamp(0.0, 1.0);
-            _progress[song.videoId] = p;
-            onProgress?.call(p);
-          }
+      /// Streams one response body into the part file. When [restart] is
+      /// true the part file is truncated first (server ignored our Range
+      /// request and sent the whole file with 200).
+      Future<int> consumeBody(
+        http.StreamedResponse resp, {
+        required bool restart,
+      }) async {
+        if (restart) {
+          await sink?.flush();
+          await sink?.close();
+          sink = null;
+          if (await partFile!.exists()) await partFile!.delete();
+          receivedBytes = 0;
         }
+        sink ??= partFile!.openWrite(mode: FileMode.append);
+        var bodyBytes = 0;
+        await for (final chunk in resp.stream.timeout(debugIdleTimeout)) {
+          _throwIfCancelled(song.videoId);
+          sink!.add(chunk);
+          bodyBytes += chunk.length;
+          receivedBytes += chunk.length;
+          reportProgress();
+        }
+        return bodyBytes;
+      }
 
-        if (firstResp.statusCode == 206 &&
-            totalBytes > 0 &&
-            receivedBytes > 0 &&
-            receivedBytes < totalBytes) {
-          while (receivedBytes < totalBytes) {
-            final end =
-                (receivedBytes + chunkBytes - 1).clamp(receivedBytes, totalBytes - 1);
-            final chunkReq = http.Request('GET', Uri.parse(info.url))
-              ..headers.addAll(info.headers)
-              ..headers['Range'] = 'bytes=$receivedBytes-$end';
-            final chunkResp = await _http
-                .send(chunkReq)
-                .timeout(const Duration(seconds: 30));
-            if (chunkResp.statusCode < 200 || chunkResp.statusCode >= 300) {
-              final sub = chunkResp.stream.listen((_) {});
+      Future<http.StreamedResponse> requestRange(int start, int end) async {
+        final req = http.Request('GET', Uri.parse(info.url))
+          ..headers.addAll(info.headers)
+          ..headers['Range'] = 'bytes=$start-$end';
+        final resp = await _http.send(req).timeout(_headerTimeout);
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          final sub = resp.stream.listen((_) {});
+          await sub.cancel();
+          throw Exception('Download failed (HTTP ${resp.statusCode})');
+        }
+        return resp;
+      }
+
+      try {
+        // First chunk: establishes whether the server honours Range and,
+        // for 206, the authoritative total from Content-Range.
+        var resp = await requestRange(0, _chunkBytes - 1);
+        if (resp.statusCode == 200) {
+          // Range ignored: this body is the whole file.
+          totalBytes = resp.contentLength;
+          await consumeBody(resp, restart: false);
+        } else if (resp.statusCode == 206) {
+          final range = ContentRange.tryParse(resp.headers['content-range']);
+          if (range == null || range.start != 0) {
+            final sub = resp.stream.listen((_) {});
+            await sub.cancel();
+            throw Exception('Download failed (invalid Content-Range)');
+          }
+          totalBytes = range.total;
+          final bodyBytes = await consumeBody(resp, restart: false);
+          if (bodyBytes != range.length) {
+            throw Exception(
+              'Download truncated ($bodyBytes of ${range.length} bytes)',
+            );
+          }
+
+          // Remaining chunks until the file is complete. With an unknown
+          // total (`bytes 0-524287/*`) keep going until a short chunk.
+          while (totalBytes == null || receivedBytes < totalBytes) {
+            _throwIfCancelled(song.videoId);
+            final start = receivedBytes;
+            final end = totalBytes == null
+                ? start + _chunkBytes - 1
+                : (start + _chunkBytes - 1).clamp(start, totalBytes - 1);
+            resp = await requestRange(start, end);
+            if (resp.statusCode == 200) {
+              // Server stopped honouring Range mid-download: restart from
+              // this whole-file body instead of appending it (which used
+              // to produce a corrupt, doubled file).
+              totalBytes = resp.contentLength;
+              await consumeBody(resp, restart: true);
+              break;
+            }
+            if (resp.statusCode != 206) {
+              final sub = resp.stream.listen((_) {});
               await sub.cancel();
               throw Exception(
-                  'Download chunk failed (HTTP ${chunkResp.statusCode})');
+                'Download chunk failed (HTTP ${resp.statusCode})',
+              );
             }
-            var chunkReceived = 0;
-            await for (final chunk in chunkResp.stream) {
-              sink.add(chunk);
-              receivedBytes += chunk.length;
-              chunkReceived += chunk.length;
-              final p = (receivedBytes / totalBytes).clamp(0.0, 1.0);
-              _progress[song.videoId] = p;
-              onProgress?.call(p);
+            final chunkRange = ContentRange.tryParse(
+              resp.headers['content-range'],
+            );
+            if (chunkRange == null || chunkRange.start != start) {
+              final sub = resp.stream.listen((_) {});
+              await sub.cancel();
+              throw Exception('Download failed (invalid Content-Range)');
             }
-            if (chunkReceived == 0) break;
+            if (chunkRange.total != null) {
+              if (totalBytes != null && chunkRange.total != totalBytes) {
+                final sub = resp.stream.listen((_) {});
+                await sub.cancel();
+                throw Exception('Download failed (size changed mid-download)');
+              }
+              totalBytes = chunkRange.total;
+            }
+            final chunkBytes = await consumeBody(resp, restart: false);
+            if (chunkBytes != chunkRange.length) {
+              throw Exception(
+                'Download truncated ($chunkBytes of ${chunkRange.length} bytes)',
+              );
+            }
+            if (chunkBytes == 0) break;
+            if (totalBytes == null && chunkBytes < _chunkBytes) break;
           }
+        } else {
+          final sub = resp.stream.listen((_) {});
+          await sub.cancel();
+          throw Exception('Download failed (HTTP ${resp.statusCode})');
         }
-        await sink.flush();
+        await sink?.flush();
       } finally {
-        await sink.close();
+        await sink?.close();
+        sink = null;
       }
+
+      _throwIfCancelled(song.videoId);
 
       if (receivedBytes <= 0) {
         throw Exception('Downloaded audio file is empty');
+      }
+      if (totalBytes != null && receivedBytes != totalBytes) {
+        throw Exception(
+          'Download incomplete ($receivedBytes of $totalBytes bytes)',
+        );
+      }
+
+      // Reject HTML/JSON error pages served with a 200 status.
+      final head = await partFile
+          .openRead(0, 64)
+          .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk));
+      if (!looksLikeAudioPayload(head)) {
+        throw Exception('Downloaded file is not audio (server error page?)');
       }
 
       final finalFile = File(finalPath);
@@ -369,6 +584,7 @@ class DownloadService {
         bitDepth: info.bitDepth,
         channels: info.channels,
         downloadedAtMs: DateTime.now().millisecondsSinceEpoch,
+        origin: origin,
       );
       _downloads[song.videoId] = entry;
       _progress.remove(song.videoId);
@@ -385,10 +601,17 @@ class DownloadService {
         } catch (_) {}
       }
       rethrow;
+    } finally {
+      _cancelled.remove(song.videoId);
     }
   }
 
   Future<void> removeDownload(String videoId) async {
+    // If a transfer is in flight, flag it so completion does not resurrect
+    // the entry the user just removed.
+    if (_inFlight.containsKey(videoId)) {
+      _cancelled.add(videoId);
+    }
     final removed = _downloads.remove(videoId);
     if (removed != null && removed.filePath.isNotEmpty) {
       try {
@@ -402,6 +625,7 @@ class DownloadService {
   }
 
   Future<void> clearAllDownloads() async {
+    _cancelled.addAll(_inFlight.keys);
     final all = _downloads.values.toList();
     _downloads.clear();
     for (final entry in all) {

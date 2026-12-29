@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../providers/dwani_provider.dart';
+import '../services/auth_host_allowlist.dart';
 import '../services/spotify_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/aurora_glass.dart';
@@ -77,7 +78,14 @@ class _SpotifySignInScreenState extends State<SpotifySignInScreen> {
               }
               return NavigationDecision.prevent;
             }
-            return NavigationDecision.navigate;
+            // Keep credential entry on Spotify auth hosts only; lookalike
+            // hosts (accounts.spotify.com.evil.example) are blocked.
+            return spotifyAuthAllowlist.allowsNavigation(
+                  request.url,
+                  isMainFrame: request.isMainFrame,
+                )
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
           },
           onUrlChange: (change) {
             final url = change.url ?? '';
@@ -187,9 +195,10 @@ class _SpotifySignInScreenState extends State<SpotifySignInScreen> {
         );
         return;
       }
-      if (params.state != null &&
-          params.state!.isNotEmpty &&
-          params.state != _state) {
+      // Require an exact state match: a missing/empty state is rejected
+      // too, so a callback this sign-in attempt never initiated cannot
+      // complete the flow (login CSRF).
+      if (!SpotifyService.isValidCallbackState(params.state, _state)) {
         messenger.showSnackBar(
           const SnackBar(
             content: Text(
@@ -509,7 +518,7 @@ class _ManualSpotifyAuthDialogState extends State<_ManualSpotifyAuthDialog> {
             Text(
               _isToken
                   ? 'Paste a valid Spotify Web API OAuth access token:'
-                  : 'Paste the redirected ${SpotifyService.defaultRedirectUri}?code=... URL (or raw authorization code) from your browser:',
+                  : 'Paste the full redirected ${SpotifyService.defaultRedirectUri}?code=...&state=... URL from your browser (the state value is required):',
               style: const TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 12),

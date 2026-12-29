@@ -22,12 +22,17 @@ Future<void> main() async {
   final auth = DwaniAuthProvider();
   final jioSaavn = DwaniJioSaavnProvider();
   final spotify = DwaniSpotifyProvider();
+  final smartDownloads = DwaniSmartDownloadsProvider(
+    settings: settings,
+    library: library,
+  );
   await Future.wait([
     settings.load(),
     library.load(),
     auth.load(),
     jioSaavn.load(),
     spotify.load(),
+    smartDownloads.load(),
     LosslessModuleService.instance.loadConfig(),
     AppUpdateService.instance.loadConfig(),
   ]);
@@ -43,6 +48,7 @@ Future<void> main() async {
       auth: auth,
       jioSaavn: jioSaavn,
       spotify: spotify,
+      smartDownloads: smartDownloads,
     ),
   );
 }
@@ -53,6 +59,7 @@ class DwaniApp extends StatelessWidget {
   final DwaniAuthProvider? auth;
   final DwaniJioSaavnProvider? jioSaavn;
   final DwaniSpotifyProvider? spotify;
+  final DwaniSmartDownloadsProvider? smartDownloads;
 
   const DwaniApp({
     super.key,
@@ -61,10 +68,18 @@ class DwaniApp extends StatelessWidget {
     this.auth,
     this.jioSaavn,
     this.spotify,
+    this.smartDownloads,
   });
 
   @override
   Widget build(BuildContext context) {
+    final smart =
+        smartDownloads ??
+        DwaniSmartDownloadsProvider(settings: settings, library: library);
+    if (smartDownloads == null) {
+      // Test/preview construction: start connectivity + smart sync.
+      unawaited(smart.load());
+    }
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: settings),
@@ -81,10 +96,12 @@ class DwaniApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: spotify!)
         else
           ChangeNotifierProvider(create: (_) => DwaniSpotifyProvider()),
+        ChangeNotifierProvider.value(value: smart),
         ChangeNotifierProvider(
           create: (_) => DwaniPlayerProvider(
             library: library,
             settings: settings,
+            smartDownloads: smart,
           ),
         ),
       ],

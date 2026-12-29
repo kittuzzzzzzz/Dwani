@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../providers/dwani_provider.dart';
+import '../services/auth_host_allowlist.dart';
 import '../services/ytmusic_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/aurora_glass.dart';
@@ -63,16 +64,27 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
               setState(() => _progress = progress / 100.0);
             }
           },
+          // Keep credential entry on Google/YouTube auth hosts only;
+          // lookalike hosts (music.youtube.com.evil.example) are blocked.
+          onNavigationRequest: (request) {
+            return ytmAuthAllowlist.allowsNavigation(
+                  request.url,
+                  isMainFrame: request.isMainFrame,
+                )
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
+          },
           onUrlChange: (change) async {
-            final url = change.url ?? '';
-            if (url.contains('music.youtube.com') &&
+            // Exact https host match, never a substring check: a URL that
+            // merely mentions music.youtube.com must not trigger capture.
+            if (isExactHttpsHost(change.url, 'music.youtube.com') &&
                 !_completed &&
                 !_verifying) {
               await _tryCaptureCookies(autoTrigger: true);
             }
           },
           onPageFinished: (url) async {
-            if (url.contains('music.youtube.com') &&
+            if (isExactHttpsHost(url, 'music.youtube.com') &&
                 !_completed &&
                 !_verifying) {
               await _tryCaptureCookies(autoTrigger: true);
@@ -138,8 +150,14 @@ class _YtmSignInScreenState extends State<YtmSignInScreen> {
           {'url': 'https://music.youtube.com'},
         );
       }
+      // document.cookie belongs to whatever page is currently loaded, so
+      // only read it while the WebView is exactly on https://music.youtube.com.
+      // (The native channel above is queried for that fixed origin, so its
+      // result is origin-scoped by the platform cookie store.)
+      final currentUrl = await _webController?.currentUrl();
       if ((cookies == null || YtMusicService.extractSapisid(cookies) == null) &&
-          _webController != null) {
+          _webController != null &&
+          isExactHttpsHost(currentUrl, 'music.youtube.com')) {
         final jsCookies = await _webController!
             .runJavaScriptReturningResult('document.cookie');
         final raw = jsCookies.toString();

@@ -201,6 +201,11 @@ class SpotifyService {
   final http.Client _http = http.Client();
   @visibleForTesting
   http.Client? debugClient;
+
+  /// Test-only override so widget tests can paste a callback URL whose
+  /// state matches the sign-in screen's generated state.
+  @visibleForTesting
+  static String? debugStateOverride;
   http.Client get _client => debugClient ?? _http;
 
   // ==================== OAUTH 2.0 PKCE ====================
@@ -214,6 +219,7 @@ class SpotifyService {
   }
 
   static String generateState({int length = 24}) {
+    if (debugStateOverride != null) return debugStateOverride!;
     const chars =
         'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     final rng = Random.secure();
@@ -293,6 +299,37 @@ class SpotifyService {
       return (code: trimmed, state: null, error: null);
     }
     return (code: null, state: null, error: null);
+  }
+
+  /// The OAuth `state` returned on the callback must exactly match the
+  /// state sent with the authorize request. A missing/empty state is a
+  /// mismatch, not a pass: accepting it would let a callback that this
+  /// sign-in attempt never initiated (login CSRF) complete the flow.
+  static bool isValidCallbackState(String? state, String expectedState) {
+    return state != null &&
+        state.isNotEmpty &&
+        expectedState.isNotEmpty &&
+        state == expectedState;
+  }
+
+  /// Validates a pagination `next` URL from an API response.
+  ///
+  /// `next` is server-supplied and the follow-up request carries the
+  /// user's bearer token, so only follow it when it is https on exactly
+  /// `api.spotify.com` (no user-info, no non-443 port). Anything else
+  /// returns null, which stops pagination instead of leaking the token
+  /// to a lookalike host such as `api.spotify.com.evil.example`.
+  static String? validatedApiNextUrl(String? rawNext) {
+    if (rawNext == null || rawNext.trim().isEmpty) return null;
+    final uri = Uri.tryParse(rawNext.trim());
+    if (uri == null) return null;
+    if (uri.scheme.toLowerCase() != 'https') return null;
+    if (uri.userInfo.isNotEmpty) return null;
+    if (uri.hasPort && uri.port != 443) return null;
+    var host = uri.host.toLowerCase();
+    if (host.endsWith('.')) host = host.substring(0, host.length - 1);
+    if (host != 'api.spotify.com') return null;
+    return uri.toString();
   }
 
   Future<SpotifyTokenSet> exchangeCodeForToken({
@@ -392,10 +429,21 @@ class SpotifyService {
     String pathOrUrl,
     String accessToken,
   ) async {
-    final uri = pathOrUrl.startsWith('http://') ||
-            pathOrUrl.startsWith('https://')
-        ? Uri.parse(pathOrUrl)
-        : Uri.parse('$_apiBase$pathOrUrl');
+    // Absolute URLs (pagination `next`) must stay on https://api.spotify.com
+    // before the bearer token is attached; relative paths are pinned to
+    // _apiBase. Refuse anything else without sending the request.
+    final Uri uri;
+    if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
+      final validated = validatedApiNextUrl(pathOrUrl);
+      if (validated == null) {
+        throw Exception(
+          'Refusing Spotify API request to non-Spotify URL',
+        );
+      }
+      uri = Uri.parse(validated);
+    } else {
+      uri = Uri.parse('$_apiBase$pathOrUrl');
+    }
     final resp = await _client
         .get(
           uri,
@@ -437,8 +485,9 @@ class SpotifyService {
       for (final item in items.whereType<Map<String, dynamic>>()) {
         playlists.add(SpotifyPlaylistItem.fromWebApi(item));
       }
-      final rawNext = json['next'] as String?;
-      nextUrl = (rawNext != null && rawNext.isNotEmpty) ? rawNext : null;
+      // Stop pagination rather than follow a `next` URL off
+      // https://api.spotify.com with the bearer token attached.
+      nextUrl = validatedApiNextUrl(json['next'] as String?);
     }
     return playlists;
   }
@@ -460,8 +509,9 @@ class SpotifyService {
           tracks.add(SpotifyTrackItem.fromWebApi(track));
         }
       }
-      final rawNext = json['next'] as String?;
-      nextUrl = (rawNext != null && rawNext.isNotEmpty) ? rawNext : null;
+      // Stop pagination rather than follow a `next` URL off
+      // https://api.spotify.com with the bearer token attached.
+      nextUrl = validatedApiNextUrl(json['next'] as String?);
     }
     return tracks;
   }
@@ -473,7 +523,8 @@ class SpotifyService {
     int maxPages = 4,
   }) async {
     final tracks = <SpotifyTrackItem>[];
-    String? nextUrl = '/playlists/$playlistId/tracks?limit=$limit';
+    String? nextUrl =
+        '/playlists/${Uri.encodeComponent(playlistId.trim())}/tracks?limit=$limit';
     for (int page = 0; page < maxPages && nextUrl != null; page++) {
       final json = await _apiGet(nextUrl, accessToken);
       final items = json['items'] as List<dynamic>? ?? const [];
@@ -484,8 +535,9 @@ class SpotifyService {
           tracks.add(SpotifyTrackItem.fromWebApi(track));
         }
       }
-      final rawNext = json['next'] as String?;
-      nextUrl = (rawNext != null && rawNext.isNotEmpty) ? rawNext : null;
+      // Stop pagination rather than follow a `next` URL off
+      // https://api.spotify.com with the bearer token attached.
+      nextUrl = validatedApiNextUrl(json['next'] as String?);
     }
     return tracks;
   }

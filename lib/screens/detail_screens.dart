@@ -16,12 +16,15 @@ import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
 import '../widgets/lossless_module_dialog.dart';
 import '../widgets/mini_player.dart';
+import '../services/smart_downloads.dart';
+import '../widgets/offline_banner.dart';
 import '../widgets/section_widgets.dart';
 import '../widgets/song_tile.dart';
 import 'jiosaavn_screen.dart';
 import 'now_playing_screen.dart';
 import 'spotify_screen.dart';
 import 'ytm_signin_screen.dart';
+import '../services/loudness_normalization.dart';
 
 // ==================== ALBUM / PLAYLIST / LOCAL COLLECTION DETAIL ====================
 
@@ -803,6 +806,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final jioSaavn = maybeWatchJioSaavn(context);
     final spotify = maybeWatchSpotify(context);
     final player = context.watch<DwaniPlayerProvider>();
+    final smart = maybeWatchSmartDownloads(context);
     final messenger = ScaffoldMessenger.of(context);
 
     final showAccount = _matchesQuery([
@@ -835,6 +839,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'WAV',
       'Module',
       'Equalizer',
+      'Normalize',
+      'Normalization',
+      'Loudness',
+      'Volume',
     ]);
     final showAppearance = _matchesQuery([
       'Appearance',
@@ -867,6 +875,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Storage',
       'History',
       'Clear',
+    ]);
+    final showDownloads = _matchesQuery([
+      'Downloads',
+      'Smart Downloads',
+      'Offline',
+      'Wi-Fi',
+      'Liked Songs',
+      'Storage Limit',
     ]);
     final showUpdates = _matchesQuery([
       'App Updates',
@@ -1486,6 +1502,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(
                                 isDark: isDark,
+                                title: 'Normalize Volume',
+                                subtitle: settings.normalizeVolumeEnabled
+                                    ? 'Evens out loud and quiet songs (${settings.loudnessTarget.label.toLowerCase()} level)'
+                                    : 'Songs play at their original loudness',
+                                trailing: Switch(
+                                  value: settings.normalizeVolumeEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setNormalizeVolumeEnabled(val),
+                                ),
+                                onTap: () =>
+                                    settings.setNormalizeVolumeEnabled(
+                                  !settings.normalizeVolumeEnabled,
+                                ),
+                              ),
+                              if (settings.normalizeVolumeEnabled)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                                  child: SizedBox(
+                                    width: double.infinity,
+                                    child: SegmentedButton<LoudnessTarget>(
+                                      segments: LoudnessTarget.values
+                                          .map(
+                                            (t) =>
+                                                ButtonSegment<LoudnessTarget>(
+                                              value: t,
+                                              label: Text(t.label),
+                                            ),
+                                          )
+                                          .toList(),
+                                      selected: {settings.loudnessTarget},
+                                      onSelectionChanged: (sel) =>
+                                          settings.setLoudnessTarget(sel.first),
+                                    ),
+                                  ),
+                                ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
                                 title: settings.losslessModuleName,
                                 subtitle: settings.losslessModuleConfigured
                                     ? 'FLAC / ALAC / WAV • Falls back to YouTube Music'
@@ -1708,6 +1765,163 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   ),
                                 ),
                               ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                      ],
+
+                      // DOWNLOADS & OFFLINE
+                      if (showDownloads) ...[
+                        _SettingsSectionHeader(
+                          title: 'Downloads & Offline',
+                          isDark: isDark,
+                        ),
+                        _SettingsGlassCard(
+                          isDark: isDark,
+                          child: Column(
+                            children: [
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Smart Downloads',
+                                subtitle: smart?.statusText ??
+                                    'Automatically keep liked songs '
+                                        'downloaded for offline listening',
+                                trailing: Switch(
+                                  value: settings.smartDownloadsEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setSmartDownloadsEnabled(val),
+                                ),
+                                onTap: () =>
+                                    settings.setSmartDownloadsEnabled(
+                                  !settings.smartDownloadsEnabled,
+                                ),
+                              ),
+                              if (settings.smartDownloadsEnabled) ...[
+                                _SettingsGlassDivider(isDark: isDark),
+                                _SettingsGlassRow(
+                                  isDark: isDark,
+                                  title: 'Download Liked Songs',
+                                  subtitle:
+                                      'New likes are downloaded automatically',
+                                  trailing: Switch(
+                                    value: settings.smartDownloadLiked,
+                                    activeThumbColor: Colors.white,
+                                    activeTrackColor: glass.accentPrimary,
+                                    onChanged: (val) =>
+                                        settings.setSmartDownloadLiked(val),
+                                  ),
+                                  onTap: () =>
+                                      settings.setSmartDownloadLiked(
+                                    !settings.smartDownloadLiked,
+                                  ),
+                                ),
+                                _SettingsGlassDivider(isDark: isDark),
+                                _SettingsGlassRow(
+                                  isDark: isDark,
+                                  title: 'Wi-Fi Only',
+                                  subtitle:
+                                      'Pause smart downloads on mobile data',
+                                  trailing: Switch(
+                                    value: settings.smartWifiOnly,
+                                    activeThumbColor: Colors.white,
+                                    activeTrackColor: glass.accentPrimary,
+                                    onChanged: (val) =>
+                                        settings.setSmartWifiOnly(val),
+                                  ),
+                                  onTap: () => settings.setSmartWifiOnly(
+                                    !settings.smartWifiOnly,
+                                  ),
+                                ),
+                                _SettingsGlassDivider(isDark: isDark),
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                      16, 10, 16, 12),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Storage limit • '
+                                        '${DownloadedSong.formatByteSize(library.totalDownloadBytes)} used',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                          fontSize: 12,
+                                          color: isDark
+                                              ? Colors.white
+                                                  .withValues(alpha: 0.56)
+                                              : theme.colorScheme
+                                                  .onSurfaceVariant,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child:
+                                            SegmentedButton<SmartStorageLimit>(
+                                          segments: SmartStorageLimit.values
+                                              .map(
+                                                (l) => ButtonSegment<
+                                                    SmartStorageLimit>(
+                                                  value: l,
+                                                  label: Text(l.label),
+                                                ),
+                                              )
+                                              .toList(),
+                                          selected: {
+                                            settings.smartStorageLimit
+                                          },
+                                          onSelectionChanged: (sel) =>
+                                              settings.setSmartStorageLimit(
+                                                  sel.first),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        'Over the limit, least-played smart '
+                                        'downloads are removed. Manual '
+                                        'downloads are never deleted.',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                          fontSize: 11.5,
+                                          color: isDark
+                                              ? Colors.white
+                                                  .withValues(alpha: 0.45)
+                                              : theme.colorScheme
+                                                  .onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Offline Mode',
+                                subtitle: smart == null
+                                    ? 'Only downloaded songs will play'
+                                    : smart.manualOffline
+                                        ? 'On • only downloaded songs play'
+                                        : smart.isOffline
+                                            ? 'No connection • showing downloads'
+                                            : 'Only downloaded songs will play',
+                                trailing: Switch(
+                                  value: smart?.manualOffline ?? false,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: smart == null
+                                      ? null
+                                      : (val) => smart.setManualOffline(val),
+                                ),
+                                onTap: smart == null
+                                    ? null
+                                    : () => smart.setManualOffline(
+                                          !smart.manualOffline,
+                                        ),
+                              ),
                             ],
                           ),
                         ),

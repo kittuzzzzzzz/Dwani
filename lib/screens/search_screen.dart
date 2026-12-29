@@ -9,6 +9,7 @@ import '../services/ytmusic_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
+import '../widgets/offline_banner.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
 
@@ -49,6 +50,11 @@ class _SearchScreenState extends State<SearchScreen> {
       });
       return;
     }
+    if (maybeReadSmartDownloads(context)?.isOffline ?? false) {
+      // Offline: no suggestions from the network; body filters downloads.
+      setState(() => _suggestions = []);
+      return;
+    }
     _debounce = Timer(const Duration(milliseconds: 280), () async {
       try {
         final list =
@@ -76,6 +82,17 @@ class _SearchScreenState extends State<SearchScreen> {
     _controller.text = trimmed;
     _controller.selection = TextSelection.collapsed(offset: trimmed.length);
 
+    if (maybeReadSmartDownloads(context)?.isOffline ?? false) {
+      // Offline search is local; _buildBody filters downloaded songs.
+      setState(() {
+        _filter = activeFilter;
+        _isSearching = false;
+        _error = null;
+        _suggestions = [];
+        _results = null;
+      });
+      return;
+    }
     context.read<DwaniLibraryProvider>().addSearchQuery(trimmed);
     final country = context.read<DwaniSettingsProvider>().countryCode;
 
@@ -180,6 +197,9 @@ class _SearchScreenState extends State<SearchScreen> {
                   ),
                 ),
               ),
+              const OfflineBanner(
+                message: 'Offline • searching your downloads',
+              ),
               if (_results != null || _isSearching) ...[
                 const SizedBox(height: 8),
                 SizedBox(
@@ -224,6 +244,61 @@ class _SearchScreenState extends State<SearchScreen> {
     DwaniPlayerProvider player,
   ) {
     final glass = DwaniGlassTheme.of(context);
+    final offline = maybeWatchSmartDownloads(context)?.isOffline ?? false;
+    if (offline) {
+      final query = _controller.text.trim().toLowerCase();
+      final matches = library.downloadedSongs.where((song) {
+        if (query.isEmpty) return true;
+        return song.title.toLowerCase().contains(query) ||
+            song.artistText.toLowerCase().contains(query) ||
+            (song.album?.name.toLowerCase().contains(query) ?? false);
+      }).toList();
+      if (matches.isEmpty) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.cloud_off_rounded,
+                  size: 48,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  query.isEmpty
+                      ? 'No downloads yet. Search needs internet, or '
+                          'download songs to listen offline.'
+                      : 'No downloaded songs match "$query". '
+                          'Full search needs internet.',
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      return ListView(
+        padding: const EdgeInsets.only(top: 8, bottom: 168),
+        children: [
+          const _SectionLabel('Downloaded songs'),
+          ...matches.asMap().entries.map(
+                (entry) => Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: SongTile(
+                    song: entry.value,
+                    showAlbum: true,
+                    onTap: () => player.playCollection(
+                      matches,
+                      startIndex: entry.key,
+                    ),
+                  ),
+                ),
+              ),
+        ],
+      );
+    }
     if (_isSearching) {
       return Center(
         child: CircularProgressIndicator(color: glass.accentPrimary),

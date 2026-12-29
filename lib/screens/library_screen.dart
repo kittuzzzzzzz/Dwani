@@ -6,8 +6,10 @@ import '../services/download_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
+import '../widgets/offline_banner.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
+import 'listening_stats_screen.dart';
 import 'jiosaavn_screen.dart';
 import 'spotify_screen.dart';
 import 'ytm_signin_screen.dart';
@@ -75,6 +77,7 @@ class LibraryScreen extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 176),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
+                  const OfflineBanner(),
                   // YouTube Music Account Sync Card
                   if (!auth.isSignedIn)
                     AuroraGlassCard(
@@ -803,35 +806,12 @@ class LibraryScreen extends StatelessWidget {
                       _LibraryQuickTile(
                         icon: Icons.insights_rounded,
                         color: Colors.tealAccent,
-                        title: 'Insights',
+                        title: 'Listening Stats',
                         subtitle: '${library.totalPlays} total plays',
                         onTap: () {
-                          showDialog<void>(
-                            context: context,
-                            builder: (dCtx) => AlertDialog(
-                              title: const Text('Dwani Listening Insights'),
-                              content: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text('Total Plays: ${library.totalPlays}'),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                      'Liked Songs: ${library.likedSongs.length}'),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                      'Local Playlists: ${library.playlists.length}'),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                      'Followed Artists: ${library.followedArtists.length}'),
-                                ],
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.pop(dCtx),
-                                  child: const Text('Close'),
-                                ),
-                              ],
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const ListeningStatsScreen(),
                             ),
                           );
                         },

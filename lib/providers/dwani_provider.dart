@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
@@ -20,8 +21,13 @@ import '../services/dwani_audio_handler.dart';
 import '../services/home_widget_service.dart';
 import '../services/jiosaavn_service.dart';
 import '../services/lossless_module_service.dart';
+import '../services/listening_stats.dart';
+import '../services/loudness_normalization.dart';
 import '../services/lyrics_service.dart';
+import '../services/secure_secret_store.dart';
+import '../services/smart_downloads.dart';
 import '../services/shake_to_skip_service.dart';
+import '../services/sleep_timer.dart';
 import '../services/spotify_service.dart';
 import '../services/windows_audio_proxy.dart';
 import '../services/ytmusic_service.dart';
@@ -48,6 +54,13 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyAnimatedCoverProvider = 'dwani_animated_cover_provider';
   static const _keyFullCoverArt = 'dwani_full_cover_art_enabled';
   static const _keyCanvasFullCover = 'dwani_canvas_full_cover_enabled';
+  static const _keySmartDownloadsEnabled = 'dwani_smart_downloads_enabled';
+  static const _keySmartDownloadLiked = 'dwani_smart_download_liked';
+  static const _keySmartWifiOnly = 'dwani_smart_download_wifi_only';
+  static const _keySmartStorageLimit = 'dwani_smart_storage_limit';
+  static const _keySleepFadeSeconds = 'dwani_sleep_fade_seconds';
+  static const _keyNormalizeVolume = 'dwani_normalize_volume_enabled';
+  static const _keyLoudnessTarget = 'dwani_loudness_target';
   static const MethodChannel _liquidGlassChannel =
       MethodChannel('com.music.dwani.dwani_music/liquid_glass');
 
@@ -77,6 +90,16 @@ class DwaniSettingsProvider extends ChangeNotifier {
       AnimatedCoverProviderPreference.auto;
   bool _fullCoverArtEnabled = false;
   bool _canvasFullCoverEnabled = true;
+  bool _smartDownloadsEnabled = false;
+  bool _smartDownloadLiked = true;
+  bool _smartWifiOnly = true;
+  SmartStorageLimit _smartStorageLimit = SmartStorageLimit.gb2;
+  int _sleepFadeSeconds = SleepTimerLogic.defaultFadeSeconds;
+  // On by default: normalization only attenuates/boosts within safe
+  // bounds and only when the source reported loudness, so enabling it
+  // can only even out track-to-track jumps.
+  bool _normalizeVolumeEnabled = true;
+  LoudnessTarget _loudnessTarget = LoudnessTarget.balanced;
 
   DwaniThemeMode get themeMode => _themeMode;
   DwaniPlayerThemeMode get playerTheme => _playerTheme;
@@ -104,6 +127,14 @@ class DwaniSettingsProvider extends ChangeNotifier {
       _animatedCoverProvider;
   bool get fullCoverArtEnabled => _fullCoverArtEnabled;
   bool get canvasFullCoverEnabled => _canvasFullCoverEnabled;
+  bool get smartDownloadsEnabled => _smartDownloadsEnabled;
+  bool get smartDownloadLiked => _smartDownloadLiked;
+  bool get smartWifiOnly => _smartWifiOnly;
+  SmartStorageLimit get smartStorageLimit => _smartStorageLimit;
+  int get sleepFadeSeconds => _sleepFadeSeconds;
+  Duration get sleepFadeDuration => Duration(seconds: _sleepFadeSeconds);
+  bool get normalizeVolumeEnabled => _normalizeVolumeEnabled;
+  LoudnessTarget get loudnessTarget => _loudnessTarget;
 
   bool get losslessModuleEnabled => LosslessModuleService.instance.enabled;
   bool get losslessModuleConfigured => LosslessModuleService.instance.isConfigured;
@@ -188,6 +219,19 @@ class DwaniSettingsProvider extends ChangeNotifier {
     }
     _fullCoverArtEnabled = prefs.getBool(_keyFullCoverArt) ?? false;
     _canvasFullCoverEnabled = prefs.getBool(_keyCanvasFullCover) ?? true;
+    _smartDownloadsEnabled =
+        prefs.getBool(_keySmartDownloadsEnabled) ?? false;
+    _smartDownloadLiked = prefs.getBool(_keySmartDownloadLiked) ?? true;
+    _smartWifiOnly = prefs.getBool(_keySmartWifiOnly) ?? true;
+    _smartStorageLimit =
+        SmartStorageLimit.fromName(prefs.getString(_keySmartStorageLimit));
+    _sleepFadeSeconds =
+        (prefs.getInt(_keySleepFadeSeconds) ??
+                SleepTimerLogic.defaultFadeSeconds)
+            .clamp(0, 60);
+    _normalizeVolumeEnabled = prefs.getBool(_keyNormalizeVolume) ?? true;
+    _loudnessTarget =
+        LoudnessTarget.fromName(prefs.getString(_keyLoudnessTarget));
 
     await LosslessModuleService.instance.loadConfig();
 
@@ -383,6 +427,59 @@ class DwaniSettingsProvider extends ChangeNotifier {
     await prefs.setString(_keyAudioFormat, format.name);
   }
 
+  Future<void> setSmartDownloadsEnabled(bool enabled) async {
+    _smartDownloadsEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySmartDownloadsEnabled, enabled);
+  }
+
+  Future<void> setSmartDownloadLiked(bool enabled) async {
+    _smartDownloadLiked = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySmartDownloadLiked, enabled);
+  }
+
+  Future<void> setSmartWifiOnly(bool enabled) async {
+    _smartWifiOnly = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySmartWifiOnly, enabled);
+  }
+
+  Future<void> setSmartStorageLimit(SmartStorageLimit limit) async {
+    _smartStorageLimit = limit;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keySmartStorageLimit, limit.name);
+  }
+
+  Future<void> setSleepFadeSeconds(int seconds) async {
+    final clamped = seconds.clamp(0, 60);
+    if (_sleepFadeSeconds == clamped) return;
+    _sleepFadeSeconds = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keySleepFadeSeconds, clamped);
+  }
+
+  Future<void> setNormalizeVolumeEnabled(bool enabled) async {
+    if (_normalizeVolumeEnabled == enabled) return;
+    _normalizeVolumeEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyNormalizeVolume, enabled);
+  }
+
+  Future<void> setLoudnessTarget(LoudnessTarget target) async {
+    if (_loudnessTarget == target) return;
+    _loudnessTarget = target;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyLoudnessTarget, target.name);
+  }
+
   Future<void> setLosslessModuleConfig({
     bool? enabled,
     String? moduleName,
@@ -430,7 +527,8 @@ class DwaniAuthProvider extends ChangeNotifier {
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    _cookie = prefs.getString(_keyCookie);
+    _cookie =
+        await SecureSecretStore.instance.readMigrating(_keyCookie, prefs);
     YtMusicService.instance.setAuthCookie(_cookie);
 
     final rawAcc = prefs.getString(_keyAccount);
@@ -473,7 +571,8 @@ class DwaniAuthProvider extends ChangeNotifier {
       _cookie = cookie;
       _account = info;
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyCookie, cookie);
+      await SecureSecretStore.instance
+          .write(_keyCookie, cookie, prefs: prefs);
       await prefs.setString(_keyAccount, jsonEncode(info.toJson()));
 
       await refreshYtmLibrary(countryCode: countryCode);
@@ -525,7 +624,7 @@ class DwaniAuthProvider extends ChangeNotifier {
     notifyListeners();
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_keyCookie);
+    await SecureSecretStore.instance.delete(_keyCookie, prefs: prefs);
     await prefs.remove(_keyAccount);
 
     try {
@@ -538,6 +637,7 @@ class DwaniLibraryProvider extends ChangeNotifier {
   static const _keyLiked = 'dwani_liked_songs';
   static const _keyHistory = 'dwani_history';
   static const _keyPlayCounts = 'dwani_play_counts';
+  static const _keyPlayEvents = 'dwani_play_events';
   static const _keyPlaylists = 'dwani_local_playlists';
   static const _keySavedCollections = 'dwani_saved_collections';
   static const _keyFollowedArtists = 'dwani_followed_artists';
@@ -546,6 +646,7 @@ class DwaniLibraryProvider extends ChangeNotifier {
   List<SongItem> _likedSongs = [];
   List<SongItem> _history = [];
   Map<String, int> _playCounts = {};
+  List<PlayEvent> _playEvents = [];
   List<LocalPlaylist> _playlists = [];
   List<HomeCardItem> _savedCollections = [];
   List<HomeCardItem> _followedArtists = [];
@@ -554,6 +655,24 @@ class DwaniLibraryProvider extends ChangeNotifier {
   List<SongItem> get likedSongs => List.unmodifiable(_likedSongs);
   List<SongItem> get history => List.unmodifiable(_history);
   Map<String, int> get playCounts => Map.unmodifiable(_playCounts);
+  List<PlayEvent> get playEvents => List.unmodifiable(_playEvents);
+
+  /// Songs the library can still resolve metadata for, by videoId.
+  Map<String, SongItem> get knownSongs {
+    final map = <String, SongItem>{};
+    for (final s in _history) {
+      map[s.videoId] = s;
+    }
+    for (final s in _likedSongs) {
+      map[s.videoId] = s;
+    }
+    for (final pl in _playlists) {
+      for (final s in pl.songs) {
+        map[s.videoId] = s;
+      }
+    }
+    return map;
+  }
   List<LocalPlaylist> get playlists => List.unmodifiable(_playlists);
   List<HomeCardItem> get savedCollections => List.unmodifiable(_savedCollections);
   List<HomeCardItem> get followedArtists => List.unmodifiable(_followedArtists);
@@ -603,10 +722,39 @@ class DwaniLibraryProvider extends ChangeNotifier {
         _decodeList(prefs.getString(_keyFollowedArtists), HomeCardItem.fromJson);
     _searchHistory = prefs.getStringList(_keySearchHistory) ?? [];
 
+    _playCounts = {};
     final countsRaw = prefs.getString(_keyPlayCounts);
     if (countsRaw != null) {
-      final decoded = jsonDecode(countsRaw) as Map<String, dynamic>;
-      _playCounts = decoded.map((k, v) => MapEntry(k, (v as num).toInt()));
+      try {
+        final decoded = jsonDecode(countsRaw);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (k is String && v is num && v > 0) {
+              _playCounts[k] = v.toInt();
+            }
+          });
+        }
+      } catch (_) {
+        _playCounts = {};
+      }
+    }
+
+    _playEvents = [];
+    final eventsRaw = prefs.getString(_keyPlayEvents);
+    if (eventsRaw != null && eventsRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(eventsRaw);
+        if (decoded is List) {
+          _playEvents = ListeningStats.capEvents(
+            decoded
+                .map(PlayEvent.tryFromJson)
+                .whereType<PlayEvent>()
+                .toList(),
+          );
+        }
+      } catch (_) {
+        _playEvents = [];
+      }
     }
     await DownloadService.instance.load();
     notifyListeners();
@@ -649,20 +797,30 @@ class DwaniLibraryProvider extends ChangeNotifier {
       _history = _history.take(100).toList();
     }
     _playCounts[song.videoId] = (_playCounts[song.videoId] ?? 0) + 1;
+    _playEvents = ListeningStats.capEvents([
+      ..._playEvents,
+      PlayEvent.fromSong(song, DateTime.now()),
+    ]);
     notifyListeners();
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyHistory, jsonEncode(_history.map((s) => s.toJson()).toList()));
     await prefs.setString(_keyPlayCounts, jsonEncode(_playCounts));
+    await prefs.setString(
+      _keyPlayEvents,
+      jsonEncode(_playEvents.map((e) => e.toJson()).toList()),
+    );
   }
 
   Future<void> clearHistory() async {
     _history.clear();
     _playCounts.clear();
+    _playEvents = [];
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_keyHistory);
     await prefs.remove(_keyPlayCounts);
+    await prefs.remove(_keyPlayEvents);
   }
 
   Future<LocalPlaylist> createPlaylist(String name, {SongItem? initialSong}) async {
@@ -760,6 +918,7 @@ class DwaniLibraryProvider extends ChangeNotifier {
     SongItem song, {
     AudioQualityTier quality = AudioQualityTier.lossless,
     AudioFormatPreference format = AudioFormatPreference.auto,
+    DownloadOrigin origin = DownloadOrigin.manual,
   }) async {
     var lastNotifiedProgress = -1.0;
     var lastNotifiedMs = 0;
@@ -768,6 +927,7 @@ class DwaniLibraryProvider extends ChangeNotifier {
         song,
         quality: quality,
         format: format,
+        origin: origin,
         onProgress: (p) {
           final nowMs = DateTime.now().millisecondsSinceEpoch;
           if (lastNotifiedProgress < 0 ||
@@ -794,9 +954,277 @@ class DwaniLibraryProvider extends ChangeNotifier {
   }
 }
 
+/// Connectivity + Offline Mode + Smart Downloads coordinator.
+///
+/// Watches connectivity (connectivity_plus), the manual offline toggle, and
+/// the smart-download settings; auto-downloads liked songs when allowed and
+/// evicts least-recently-played smart downloads over the storage cap.
+/// Manual downloads are never auto-deleted.
+class DwaniSmartDownloadsProvider extends ChangeNotifier {
+  DwaniSmartDownloadsProvider({
+    required this.settings,
+    required this.library,
+  });
+
+  final DwaniSettingsProvider settings;
+  final DwaniLibraryProvider library;
+
+  static const _keyManualOffline = 'dwani_manual_offline_mode';
+
+  List<ConnectivityResult> _connectivity = const [ConnectivityResult.wifi];
+  bool _manualOffline = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  bool _loaded = false;
+  bool _disposed = false;
+
+  final List<SongItem> _queue = [];
+  bool _processing = false;
+  String? _downloadingTitle;
+  String? _lastError;
+  String _lastSyncSignature = '';
+
+  @visibleForTesting
+  Future<List<ConnectivityResult>> Function()? debugConnectivityCheck;
+  @visibleForTesting
+  Stream<List<ConnectivityResult>> Function()? debugConnectivityStream;
+
+  List<ConnectivityResult> get connectivity => _connectivity;
+  bool get manualOffline => _manualOffline;
+
+  /// Effective offline state (manual toggle or no internet connection).
+  bool get isOffline => SmartDownloadsLogic.isOffline(
+        manualOffline: _manualOffline,
+        results: _connectivity,
+      );
+
+  bool get isUnmetered => SmartDownloadsLogic.isUnmetered(_connectivity);
+
+  bool get canSmartDownloadNow => SmartDownloadsLogic.canSmartDownload(
+        smartEnabled: settings.smartDownloadsEnabled,
+        downloadLiked: settings.smartDownloadLiked,
+        wifiOnly: settings.smartWifiOnly,
+        manualOffline: _manualOffline,
+        results: _connectivity,
+      );
+
+  int get queuedCount => _queue.length;
+  bool get isSmartDownloading => _processing;
+  String? get downloadingTitle => _downloadingTitle;
+  String? get lastError => _lastError;
+
+  /// Short human status for Settings/Library, or null when idle/off.
+  String? get statusText {
+    if (!settings.smartDownloadsEnabled) return null;
+    if (_processing && _downloadingTitle != null) {
+      final extra = _queue.isEmpty ? '' : ' • ${_queue.length} queued';
+      return 'Downloading "$_downloadingTitle"$extra';
+    }
+    if (_queue.isNotEmpty) {
+      if (isOffline) return '${_queue.length} waiting • offline';
+      if (settings.smartWifiOnly && !isUnmetered) {
+        return '${_queue.length} waiting for Wi-Fi';
+      }
+      return '${_queue.length} queued';
+    }
+    if (_lastError != null) return _lastError;
+    return 'Liked songs download automatically';
+  }
+
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _manualOffline = prefs.getBool(_keyManualOffline) ?? false;
+    } catch (_) {}
+    settings.addListener(_onInputsChanged);
+    library.addListener(_onInputsChanged);
+    try {
+      final check = debugConnectivityCheck ??
+          () => Connectivity().checkConnectivity();
+      _connectivity = await check();
+    } catch (_) {
+      // No platform channel (tests/desktop without plugin): assume online
+      // rather than trapping the app in offline mode.
+      _connectivity = const [ConnectivityResult.wifi];
+    }
+    try {
+      final stream = debugConnectivityStream?.call() ??
+          Connectivity().onConnectivityChanged;
+      _connectivitySub = stream.listen(
+        (results) {
+          if (_disposed) return;
+          final wasOffline = isOffline;
+          _connectivity = results;
+          notifyListeners();
+          if (wasOffline != isOffline || canSmartDownloadNow) {
+            unawaited(syncSmartDownloads());
+          }
+        },
+        onError: (Object _) {},
+      );
+    } catch (_) {}
+    notifyListeners();
+    unawaited(syncSmartDownloads());
+  }
+
+  Future<void> setManualOffline(bool enabled) async {
+    if (_manualOffline == enabled) return;
+    _manualOffline = enabled;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_keyManualOffline, enabled);
+    } catch (_) {}
+    if (!enabled) unawaited(syncSmartDownloads());
+  }
+
+  void _onInputsChanged() {
+    if (_disposed) return;
+    // Library notifies on every download-progress tick; only re-sync when
+    // the inputs that matter actually changed.
+    final signature = [
+      settings.smartDownloadsEnabled,
+      settings.smartDownloadLiked,
+      settings.smartWifiOnly,
+      settings.smartStorageLimit.name,
+      library.likedSongs.map((s) => s.videoId).join(','),
+    ].join('|');
+    if (signature == _lastSyncSignature) return;
+    _lastSyncSignature = signature;
+    unawaited(syncSmartDownloads());
+  }
+
+  int _lastPlayedMs(String videoId) {
+    var latest = 0;
+    for (final e in library.playEvents) {
+      if (e.videoId == videoId && e.timestampMs > latest) {
+        latest = e.timestampMs;
+      }
+    }
+    return latest;
+  }
+
+  /// Deletes least-recently-played smart downloads until within the cap.
+  /// Manual downloads are never touched.
+  Future<void> enforceStorageCap() async {
+    final cap = settings.smartStorageLimit.bytes;
+    if (cap == null) return;
+    final evictions = SmartDownloadsLogic.selectEvictions<DownloadedSong>(
+      entries: library.downloadedEntries,
+      totalBytes: library.totalDownloadBytes,
+      capBytes: cap,
+      originOf: (e) => e.origin,
+      sizeOf: (e) => e.fileSizeBytes,
+      lastPlayedMsOf: (e) => _lastPlayedMs(e.song.videoId),
+      downloadedAtMsOf: (e) => e.downloadedAtMs,
+    );
+    for (final entry in evictions) {
+      await library.removeDownload(entry.song.videoId);
+    }
+    if (evictions.isNotEmpty) notifyListeners();
+  }
+
+  /// Rebuilds the smart queue from liked songs and processes it while
+  /// conditions allow. Pauses (keeping the queue) when connectivity drops
+  /// or switches to mobile data with Wi-Fi-only on; resumes on the next
+  /// connectivity/settings/liked change.
+  Future<void> syncSmartDownloads() async {
+    if (_disposed) return;
+    if (!settings.smartDownloadsEnabled || !settings.smartDownloadLiked) {
+      if (_queue.isNotEmpty) {
+        _queue.clear();
+        notifyListeners();
+      }
+      return;
+    }
+    await enforceStorageCap();
+    if (_disposed) return;
+
+    final downloadedIds =
+        library.downloadedEntries.map((e) => e.song.videoId).toSet();
+    final activeIds = <String>{
+      ..._queue.map((s) => s.videoId),
+      for (final s in library.likedSongs)
+        if (library.isDownloading(s.videoId)) s.videoId,
+    };
+    final entries = library.downloadedEntries;
+    final estimated = entries.isEmpty
+        ? SmartDownloadsLogic.defaultEstimatedSongBytes
+        : (library.totalDownloadBytes / entries.length).ceil();
+    final selected = SmartDownloadsLogic.selectQueue(
+      likedSongs: library.likedSongs,
+      downloadedIds: downloadedIds,
+      activeIds: activeIds,
+      currentBytes: library.totalDownloadBytes,
+      capBytes: settings.smartStorageLimit.bytes,
+      estimatedSongBytes: estimated,
+    );
+    if (selected.isNotEmpty) {
+      _queue.addAll(selected);
+      notifyListeners();
+    }
+    await _processQueue();
+  }
+
+  Future<void> _processQueue() async {
+    if (_processing || _disposed) return;
+    _processing = true;
+    try {
+      while (_queue.isNotEmpty && !_disposed) {
+        if (!canSmartDownloadNow) break; // paused; queue kept for resume
+        final song = _queue.first;
+        if (library.isDownloaded(song.videoId)) {
+          _queue.removeAt(0);
+          continue;
+        }
+        _downloadingTitle = song.title;
+        notifyListeners();
+        try {
+          await library.downloadSong(
+            song,
+            quality: settings.audioQuality,
+            format: settings.audioFormat,
+            origin: DownloadOrigin.smart,
+          );
+          _lastError = null;
+        } on DownloadCancelledException {
+          // User removed it mid-download; don't retry automatically.
+        } catch (_) {
+          _lastError = 'Smart download failed for "${song.title}"';
+        } finally {
+          _queue.removeWhere((s) => s.videoId == song.videoId);
+          _downloadingTitle = null;
+          notifyListeners();
+        }
+        await enforceStorageCap();
+      }
+    } finally {
+      _processing = false;
+      _downloadingTitle = null;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _connectivitySub?.cancel();
+    settings.removeListener(_onInputsChanged);
+    library.removeListener(_onInputsChanged);
+    super.dispose();
+  }
+}
+
 class DwaniPlayerProvider extends ChangeNotifier {
   final DwaniLibraryProvider library;
   final DwaniSettingsProvider settings;
+
+  /// Offline/smart-downloads coordinator; null in tests that don't wire it
+  /// (treated as online).
+  final DwaniSmartDownloadsProvider? smartDownloads;
+
+  bool get _isOffline => smartDownloads?.isOffline ?? false;
 
   ja.AudioPlayer? _justPlayer;
   ja.AudioPlayer? _outgoingJustPlayer;
@@ -804,7 +1232,22 @@ class DwaniPlayerProvider extends ChangeNotifier {
   AudioPlayer? _outgoingFallbackPlayer;
   AudioSession? _audioSession;
   final List<StreamSubscription<dynamic>> _playerSubs = [];
-  bool _playerInitialized = false;
+
+  // Audio-session (interruption / becoming-noisy) subscriptions live for the
+  // provider's whole lifetime. They must NOT be in _playerSubs: that list is
+  // cleared every time player listeners are rebound (init, crossfade), which
+  // previously cancelled call/headphone handling immediately after setup.
+  final List<StreamSubscription<dynamic>> _sessionSubs = [];
+
+  // Memoized player-initialization future. Concurrent first-play callers all
+  // await the same future instead of racing past a boolean flag and hitting
+  // a still-null player. Cleared on failure so a later call can retry.
+  Future<void>? _playerInitFuture;
+
+  // Whether the user currently wants playback. Pause/stop/sleep-timer clear
+  // this even while a track is still loading, and _startCurrentTrack checks
+  // it before calling play() so a track never auto-plays against intent.
+  bool _wantsPlayback = true;
   int _completedGen = -1;
   bool _handlingCompletion = false;
   bool _pausedByAudioFocus = false;
@@ -846,6 +1289,35 @@ class DwaniPlayerProvider extends ChangeNotifier {
   Timer? _sleepTimer;
   Duration? _sleepRemaining;
   Timer? _sleepTicker;
+  SleepTimerMode _sleepTimerMode = SleepTimerMode.off;
+  DateTime? _sleepDeadline;
+  Duration? _sleepTimerDuration;
+  int _sleepGeneration = 0;
+  Timer? _sleepFadeTimer;
+  bool _isSleepFading = false;
+
+  // Multiplier applied on top of the user's volume while the sleep
+  // timer fades out. The user's volume itself is never mutated or
+  // persisted at a faded level, so killing the app mid-fade still
+  // starts at normal volume next launch.
+  double _sleepFadeGain = 1.0;
+
+  // Loudness normalization. [_currentLoudnessDb] is the current track's
+  // integrated loudness (dB above the -14 LUFS-ish reference) when known;
+  // [_appliedNormGainDb] is the gain actually being applied right now
+  // (ramped toward the desired gain when the toggle/target changes or
+  // metadata arrives mid-track). The outgoing crossfade player keeps its
+  // own gain so each side of the blend is normalized independently.
+  // All of it composes multiplicatively in _effectiveVolume alongside
+  // user volume and sleep fade gain — never by mutating _volume.
+  final LoudnessCache _loudnessCache = LoudnessCache();
+  double? _currentLoudnessDb;
+  double? _outgoingLoudnessDb;
+  double _appliedNormGainDb = 0.0;
+  double _outgoingNormGainDb = 0.0;
+  Timer? _normRampTimer;
+  bool _prevNormalizeEnabled = true;
+  LoudnessTarget _prevLoudnessTarget = LoudnessTarget.balanced;
 
   int _loadGeneration = 0;
   int _trackMetadataGen = 0;
@@ -916,6 +1388,20 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   @visibleForTesting
+  void debugSetPlaybackState({
+    bool? isPlaying,
+    bool? isLoading,
+    Duration? position,
+    Duration? duration,
+  }) {
+    if (isPlaying != null) _isPlaying = isPlaying;
+    if (isLoading != null) _isLoading = isLoading;
+    if (position != null) _position = position;
+    if (duration != null) _duration = duration;
+    notifyListeners();
+  }
+
+  @visibleForTesting
   void debugSetLyrics(LyricsResult? lyrics, {Duration? position}) {
     _lyrics = lyrics;
     _isLoadingLyrics = false;
@@ -950,7 +1436,26 @@ class DwaniPlayerProvider extends ChangeNotifier {
   DwaniPlayerProvider({
     required this.library,
     required this.settings,
+    this.smartDownloads,
   }) {
+    _prevNormalizeEnabled = settings.normalizeVolumeEnabled;
+    _prevLoudnessTarget = settings.loudnessTarget;
+    unawaited(
+      _loudnessCache.load().then((_) {
+        if (_disposed) return;
+        // First track may have started before the cache was ready
+        // (e.g. an offline play): pick its loudness up now.
+        final song = currentSong;
+        if (song != null && _currentLoudnessDb == null) {
+          final cached = _loudnessCache[song.videoId];
+          if (cached != null) {
+            _currentLoudnessDb = cached;
+            _rampNormalizationGain(_desiredNormGainDb(cached));
+            notifyListeners();
+          }
+        }
+      }),
+    );
     _prevAnimatedCoverEnabled = settings.animatedCoverArtEnabled;
     _prevAnimatedCoverProvider = settings.animatedCoverProvider;
     _prevFullCoverArtEnabled = settings.fullCoverArtEnabled;
@@ -968,6 +1473,17 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   void _onExternalDepsChanged() {
     if (_disposed) return;
+    if (settings.normalizeVolumeEnabled != _prevNormalizeEnabled ||
+        settings.loudnessTarget != _prevLoudnessTarget) {
+      _prevNormalizeEnabled = settings.normalizeVolumeEnabled;
+      _prevLoudnessTarget = settings.loudnessTarget;
+      // Apply mid-track without a restart: ramp the current track's
+      // gain to the new desired value; the outgoing crossfade player
+      // (if any) snaps to its own new desired gain.
+      _outgoingNormGainDb = _desiredNormGainDb(_outgoingLoudnessDb);
+      _rampNormalizationGain(_desiredNormGainDb(_currentLoudnessDb));
+      notifyListeners();
+    }
     final animEnabled = settings.animatedCoverArtEnabled;
     final animProvider = settings.animatedCoverProvider;
     final fullCover = settings.fullCoverArtEnabled;
@@ -1070,6 +1586,57 @@ class DwaniPlayerProvider extends ChangeNotifier {
       _trackLyricsProviderOverride ?? settings.lyricsProvider;
   Color get dominantColor => _dominantColor;
   Duration? get sleepRemaining => _sleepRemaining;
+  SleepTimerMode get sleepTimerMode => _sleepTimerMode;
+  bool get stopAfterCurrentSong =>
+      _sleepTimerMode == SleepTimerMode.endOfTrack;
+  bool get isSleepFading => _isSleepFading;
+  Duration? get sleepTimerDuration => _sleepTimerDuration;
+
+  @visibleForTesting
+  double get debugSleepFadeGain => _sleepFadeGain;
+
+  /// Current track's known integrated loudness (dB above reference),
+  /// or null when no source has reported it yet.
+  double? get currentLoudnessDb => _currentLoudnessDb;
+
+  /// Normalization gain (dB) desired for the current track right now:
+  /// negative attenuates a loud track, positive boosts a quiet one,
+  /// 0 when normalization is off or loudness is unknown.
+  double get normalizationGainDb => _desiredNormGainDb(_currentLoudnessDb);
+
+  @visibleForTesting
+  double get debugAppliedNormGainDb => _appliedNormGainDb;
+
+  @visibleForTesting
+  double get debugEffectiveVolume => _effectiveVolume;
+
+  // Test clock override: fake-async test zones advance timers but not
+  // DateTime.now(), so tests drive the sleep deadline explicitly.
+  @visibleForTesting
+  DateTime Function()? debugNowOverride;
+
+  DateTime _now() => debugNowOverride?.call() ?? DateTime.now();
+
+  double _desiredNormGainDb(double? loudnessDb) =>
+      LoudnessNormalization.gainDbFor(
+        loudnessDb,
+        enabled: settings.normalizeVolumeEnabled,
+        target: settings.loudnessTarget,
+      );
+
+  // User volume x sleep fade gain x normalization gain, capped at 1.0
+  // so a quiet-track boost fills headroom but never clips.
+  double get _effectiveVolume => LoudnessNormalization.composeVolume(
+        userVolume: _volume,
+        sleepFadeGain: _sleepFadeGain,
+        normalizationGainDb: _appliedNormGainDb,
+      );
+
+  double get _outgoingEffectiveVolume => LoudnessNormalization.composeVolume(
+        userVolume: _volume,
+        sleepFadeGain: _sleepFadeGain,
+        normalizationGainDb: _outgoingNormGainDb,
+      );
   AudioStreamInfo? get activeStreamInfo => _activeStreamInfo;
   bool get isCrossfading => _isCrossfading;
   Duration get effectiveCrossfadeDuration => computeEffectiveCrossfadeDuration(
@@ -1080,9 +1647,11 @@ class DwaniPlayerProvider extends ChangeNotifier {
   int? get androidAudioSessionId =>
       _justPlayer?.androidAudioSessionId ??
       DwaniAudioHandler.instance?.player.androidAudioSessionId;
-  bool get hasNext =>
-      _queue.isNotEmpty &&
-      (_currentIndex < _queue.length - 1 || _repeatMode == DwaniRepeatMode.all || _shuffle);
+  // Derived from actual next-index resolution so it can never promise a next
+  // track that skipNext()/autoplay cannot produce (e.g. shuffle with a
+  // single-song queue and repeat off: there is no next track, so autoplay
+  // is free to append radio tracks instead of being blocked forever).
+  bool get hasNext => _resolveNextIndex() != null;
   bool get hasPrevious => _queue.isNotEmpty && _currentIndex > 0;
 
   void _syncQueueToHandler() {
@@ -1131,7 +1700,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
       final session = await AudioSession.instance;
       _audioSession = session;
       await session.configure(const AudioSessionConfiguration.music());
-      _playerSubs.add(
+      // Clear first so an init retry cannot double-subscribe.
+      for (final sub in _sessionSubs) {
+        sub.cancel();
+      }
+      _sessionSubs.clear();
+      _sessionSubs.add(
         session.becomingNoisyEventStream.listen((_) {
           if (_disposed) return;
           if (_isPlaying) {
@@ -1139,13 +1713,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
           }
         }),
       );
-      _playerSubs.add(
+      _sessionSubs.add(
         session.interruptionEventStream.listen((event) {
           if (_disposed) return;
           if (event.begin) {
             switch (event.type) {
               case AudioInterruptionType.duck:
-                unawaited(_justPlayer?.setVolume(0.3));
+                unawaited(
+                  _justPlayer?.setVolume(
+                    LoudnessNormalization.composeVolume(
+                      userVolume: min(_volume, 0.3),
+                      sleepFadeGain: _sleepFadeGain,
+                      normalizationGainDb: _appliedNormGainDb,
+                    ),
+                  ),
+                );
               case AudioInterruptionType.pause:
               case AudioInterruptionType.unknown:
                 if (_isPlaying) {
@@ -1156,7 +1738,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
           } else {
             switch (event.type) {
               case AudioInterruptionType.duck:
-                unawaited(_justPlayer?.setVolume(_volume));
+                _applyEffectiveVolume();
               case AudioInterruptionType.pause:
                 if (_pausedByAudioFocus) {
                   _pausedByAudioFocus = false;
@@ -1174,8 +1756,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> _pauseInternal() async {
+    // Pausing while the sleep fade is running (or with stop-after-song
+    // armed) means the user is taking control: cancel the timer and
+    // restore full volume instead of fading under them.
+    _cancelSleepTimerForManualAction();
+    // Record intent even while loading (not yet playing) so the in-flight
+    // load does not auto-play when it finishes.
+    _wantsPlayback = false;
     _cancelCrossfade(stopOutgoing: true);
-    if (!_isPlaying) return;
+    if (!_isPlaying) {
+      if (_isLoading) {
+        notifyListeners();
+        _syncBackgroundNotification();
+      }
+      return;
+    }
     if (_useJustAudio) {
       await _justPlayer?.pause();
     } else {
@@ -1185,6 +1780,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> _resumeInternal() async {
+    _wantsPlayback = true;
     if (_isPlaying || currentSong == null) return;
     if (_useJustAudio) {
       unawaited(_audioSession?.setActive(true));
@@ -1210,6 +1806,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> stopPlayback() async {
     _pausedByAudioFocus = false;
+    _clearSleepTimer();
+    _wantsPlayback = false;
+    // Invalidate any in-flight track load so it cannot start playing after
+    // the stop (its generation checks will bail out).
+    _loadGeneration++;
+    _inStreamSetup = false;
     _cancelCrossfade(stopOutgoing: true);
     _isLoading = false;
     _isPlaying = false;
@@ -1224,8 +1826,22 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> _ensurePlayerInitialized() async {
-    if (_playerInitialized) return;
-    _playerInitialized = true;
+    final inFlight = _playerInitFuture;
+    if (inFlight != null) return inFlight;
+    final future = _initializePlayer();
+    _playerInitFuture = future;
+    try {
+      await future;
+    } catch (_) {
+      // Allow a later call to retry initialization from scratch.
+      if (identical(_playerInitFuture, future)) {
+        _playerInitFuture = null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _initializePlayer() async {
 
     final bg = BackgroundPlaybackService.instance;
     bg.onPlayRequested = () async {
@@ -1254,6 +1870,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         handler.onSkipPreviousRequested = skipPrevious;
         handler.onSkipToQueueItemRequested = (index) async {
           if (index >= 0 && index < _queue.length) {
+            _cancelSleepTimerForManualAction();
             _currentIndex = index;
             await _startCurrentTrack();
           }
@@ -1265,15 +1882,15 @@ class DwaniPlayerProvider extends ChangeNotifier {
       final player = handler?.player ?? _createJustAudioPlayer();
       _justPlayer = player;
       unawaited(player.setSkipSilenceEnabled(false));
-      if (_volume != 1.0) {
-        unawaited(player.setVolume(_volume));
+      if (_effectiveVolume != 1.0) {
+        unawaited(player.setVolume(_effectiveVolume));
       }
       _bindJustPlayerListeners(player);
     } else {
       final player = AudioPlayer();
       _fallbackPlayer = player;
-      if (_volume != 1.0) {
-        unawaited(player.setVolume(_volume));
+      if (_effectiveVolume != 1.0) {
+        unawaited(player.setVolume(_effectiveVolume));
       }
       _bindFallbackPlayerListeners(player);
     }
@@ -1422,15 +2039,39 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   void _evaluatePlaybackTransitions(Duration pos) {
-    if (_disposed ||
-        !_isPlaying ||
-        _isLoading ||
-        _isCrossfading ||
-        _duration < const Duration(seconds: 15)) {
+    if (_disposed || !_isPlaying || _isLoading) {
       return;
     }
     final remaining = _duration - pos;
     if (remaining <= Duration.zero) return;
+
+    // Stop-after-this-song: fade over the last seconds, and never
+    // prefetch autoplay radio or crossfade into the next track.
+    if (SleepTimerLogic.shouldStopAtTrackEnd(_sleepTimerMode)) {
+      final fadeDur = SleepTimerLogic.endOfTrackFadeDuration(
+        settings.sleepFadeDuration,
+      );
+      if (SleepTimerLogic.shouldFade(
+        remaining: remaining,
+        fadeDuration: fadeDur,
+      )) {
+        _isSleepFading = true;
+        _sleepFadeGain = SleepTimerLogic.fadeGain(
+          remaining: remaining,
+          fadeDuration: fadeDur,
+        );
+        _applyEffectiveVolume();
+      } else if (_isSleepFading) {
+        // Seeked back out of the fade window: restore volume, keep the
+        // stop-after-song armed for the real end of the track.
+        _cancelSleepFade();
+      }
+      return;
+    }
+
+    if (_isCrossfading || _duration < const Duration(seconds: 15)) {
+      return;
+    }
 
     // Prefetch similar tracks near the end of the queue when Autoplay is on
     // so playback continues (and can crossfade) without a gap.
@@ -1456,24 +2097,45 @@ class DwaniPlayerProvider extends ChangeNotifier {
     }
   }
 
-  int? _resolveNextIndex() {
-    if (_queue.isEmpty) return null;
-    if (_shuffle && _queue.length > 1) {
-      final rng = Random();
+  int? _resolveNextIndex() => resolveNextIndex(
+        queueLength: _queue.length,
+        currentIndex: _currentIndex,
+        shuffle: _shuffle,
+        repeatMode: _repeatMode,
+      );
+
+  /// Shuffle semantics: pick a random track different from the current one.
+  /// A single-song queue therefore has no shuffle-next (unless repeat-all,
+  /// which replays it); with repeat off, hasNext is false so autoplay radio
+  /// can append tracks and the queue can actually end.
+  @visibleForTesting
+  static int? resolveNextIndex({
+    required int queueLength,
+    required int currentIndex,
+    required bool shuffle,
+    required DwaniRepeatMode repeatMode,
+    Random? random,
+  }) {
+    if (queueLength <= 0) return null;
+    if (shuffle && queueLength > 1) {
+      final rng = random ?? Random();
       int nextIdx;
       do {
-        nextIdx = rng.nextInt(_queue.length);
-      } while (nextIdx == _currentIndex);
+        nextIdx = rng.nextInt(queueLength);
+      } while (nextIdx == currentIndex);
       return nextIdx;
     }
-    if (_currentIndex < _queue.length - 1) {
-      return _currentIndex + 1;
+    if (currentIndex < queueLength - 1) {
+      return currentIndex + 1;
     }
-    if (_repeatMode == DwaniRepeatMode.all) {
+    if (repeatMode == DwaniRepeatMode.all) {
       return 0;
     }
     return null;
   }
+
+  @visibleForTesting
+  bool get debugWantsPlayback => _wantsPlayback;
 
   ja.AudioPlayer _acquireIncomingJustPlayer({required ja.AudioPlayer exclude}) {
     final handlerPlayer = DwaniAudioHandler.instance?.player;
@@ -1516,12 +2178,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
     final nextIdx = _resolveNextIndex();
     if (nextIdx == null) return;
 
-    _crossfadeTriggeredGen = _loadGeneration;
+    final gen = _loadGeneration;
+    _crossfadeTriggeredGen = gen;
     _isCrossfading = true;
     _crossfadeFadeDuration = fadeDuration;
     _crossfadeStarted = false;
 
     _disposeOutgoingPlayer(stopFirst: true);
+
+    // The setVolume(0) await below is a race window: the user may skip,
+    // pause, or stop meanwhile (bumping _loadGeneration / cancelling the
+    // crossfade), or setVolume may throw. In both cases we must not steal
+    // the player/index from the newer action, and must not leave
+    // _isCrossfading stuck true with no listeners bound.
+    bool setupSuperseded() =>
+        _disposed || gen != _loadGeneration || !_isCrossfading;
 
     if (_useJustAudio) {
       final outgoing = _justPlayer;
@@ -1532,7 +2203,30 @@ class DwaniPlayerProvider extends ChangeNotifier {
       _clearPlayerSubs();
       _outgoingJustPlayer = outgoing;
       final incoming = _acquireIncomingJustPlayer(exclude: outgoing);
-      await incoming.setVolume(0.0);
+      try {
+        await incoming.setVolume(0.0);
+      } catch (_) {
+        if (setupSuperseded()) return;
+        // Restore the outgoing player as the live one and keep playing it;
+        // _crossfadeTriggeredGen stays set so we don't retry every tick —
+        // normal completion handling will advance the queue.
+        _outgoingJustPlayer = null;
+        _isCrossfading = false;
+        _bindJustPlayerListeners(outgoing);
+        unawaited(outgoing.setVolume(_effectiveVolume).catchError((Object _) {}));
+        if (incoming != DwaniAudioHandler.instance?.player) {
+          unawaited(incoming.dispose().catchError((Object _) {}));
+        }
+        notifyListeners();
+        return;
+      }
+      if (setupSuperseded()) {
+        // A newer action owns playback now; just drop the unused incoming.
+        if (incoming != DwaniAudioHandler.instance?.player) {
+          unawaited(incoming.dispose().catchError((Object _) {}));
+        }
+        return;
+      }
       _justPlayer = incoming;
       _bindJustPlayerListeners(incoming);
     } else {
@@ -1544,11 +2238,30 @@ class DwaniPlayerProvider extends ChangeNotifier {
       _clearPlayerSubs();
       _outgoingFallbackPlayer = outgoing;
       final incoming = AudioPlayer();
-      await incoming.setVolume(0.0);
+      try {
+        await incoming.setVolume(0.0);
+      } catch (_) {
+        if (setupSuperseded()) return;
+        _outgoingFallbackPlayer = null;
+        _isCrossfading = false;
+        _bindFallbackPlayerListeners(outgoing);
+        unawaited(outgoing.setVolume(_effectiveVolume).catchError((Object _) {}));
+        unawaited(incoming.dispose().catchError((Object _) {}));
+        notifyListeners();
+        return;
+      }
+      if (setupSuperseded()) {
+        unawaited(incoming.dispose().catchError((Object _) {}));
+        return;
+      }
       _fallbackPlayer = incoming;
       _bindFallbackPlayerListeners(incoming);
     }
 
+    // The outgoing player keeps normalizing its own track through the
+    // blend; _startCurrentTrack sets the incoming track's gain.
+    _outgoingLoudnessDb = _currentLoudnessDb;
+    _outgoingNormGainDb = _desiredNormGainDb(_outgoingLoudnessDb);
     _currentIndex = nextIdx;
     await _startCurrentTrack(isCrossfade: true);
     if (_disposed) return;
@@ -1600,8 +2313,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   void _applyCrossfadeVolumes(double t) {
     // Equal-power curve keeps perceived loudness steady across the overlap.
-    final inGain = sin(t * pi * 0.5) * _volume;
-    final outGain = cos(t * pi * 0.5) * _volume;
+    // Scaled by the sleep fade gain so a sleep fade running during a
+    // crossfade fades both players together instead of fighting the
+    // crossfade automation.
+    // Each side carries its own track's normalization gain, composed
+    // with user volume and sleep fade exactly like steady playback.
+    final inGain = sin(t * pi * 0.5) * _effectiveVolume;
+    final outGain = cos(t * pi * 0.5) * _outgoingEffectiveVolume;
     if (_useJustAudio) {
       unawaited(_justPlayer?.setVolume(inGain).catchError((Object _) {}));
       unawaited(
@@ -1618,15 +2336,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
   void _finishCrossfade() {
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
+    _normRampTimer?.cancel();
+    _normRampTimer = null;
     _isCrossfading = false;
     _crossfadeStarted = false;
     _crossfadeProgress = 0.0;
     _disposeOutgoingPlayer(stopFirst: true);
-    if (_useJustAudio) {
-      unawaited(_justPlayer?.setVolume(_volume).catchError((Object _) {}));
-    } else {
-      unawaited(_fallbackPlayer?.setVolume(_volume).catchError((Object _) {}));
-    }
+    _applyEffectiveVolume();
     notifyListeners();
   }
 
@@ -1638,11 +2354,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _crossfadeStarted = false;
     _crossfadeProgress = 0.0;
     _disposeOutgoingPlayer(stopFirst: stopOutgoing);
-    if (_useJustAudio) {
-      unawaited(_justPlayer?.setVolume(_volume).catchError((Object _) {}));
-    } else {
-      unawaited(_fallbackPlayer?.setVolume(_volume).catchError((Object _) {}));
-    }
+    _applyEffectiveVolume();
     if (wasCrossfading) {
       notifyListeners();
     }
@@ -1660,6 +2372,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
     if (_disposed || _handlingCompletion) return;
     _handlingCompletion = true;
     try {
+      if (SleepTimerLogic.shouldStopAtTrackEnd(_sleepTimerMode)) {
+        // Stop after this song wins over repeat-one, queue advance, and
+        // autoplay radio append.
+        _clearSleepTimer(restoreVolume: false);
+        _wantsPlayback = false;
+        _cancelCrossfade(stopOutgoing: true);
+        _isPlaying = false;
+        _position = Duration.zero;
+        // Restore full volume for the next play now that playback has
+        // stopped at the end of the fade.
+        _cancelSleepFade();
+        notifyListeners();
+        _syncBackgroundNotification();
+        return;
+      }
       if (_repeatMode == DwaniRepeatMode.one) {
         if (_useJustAudio) {
           await _justPlayer?.seek(Duration.zero);
@@ -1675,7 +2402,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         return;
       }
       if (hasNext) {
-        await skipNext();
+        await skipNext(manual: false);
         return;
       }
       if (settings.autoplayEnabled && currentSong != null) {
@@ -1683,7 +2410,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         await _appendRadioTracks(currentSong!.videoId);
         if (_disposed || _loadGeneration != genBefore) return;
         if (hasNext) {
-          await skipNext();
+          await skipNext(manual: false);
           return;
         }
       }
@@ -1702,6 +2429,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     int? index,
     bool autoFetchRadio = true,
   }) async {
+    _cancelSleepTimerForManualAction();
     if (newQueue != null && newQueue.isNotEmpty) {
       _queue
         ..clear()
@@ -1733,6 +2461,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     bool shuffled = false,
   }) async {
     if (songs.isEmpty) return;
+    _cancelSleepTimerForManualAction();
     final list = List<SongItem>.from(songs);
     if (shuffled) {
       _shuffle = true;
@@ -1749,6 +2478,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> startRadio(SongItem song) async {
+    _cancelSleepTimerForManualAction();
     _queue
       ..clear()
       ..add(song);
@@ -1761,12 +2491,16 @@ class DwaniPlayerProvider extends ChangeNotifier {
   Future<void> _appendRadioTracks(String videoId) async {
     try {
       final fetcher = debugRadioFetcher;
+      // Offline: autoplay/radio draws from downloaded songs instead of
+      // hitting the network and failing silently.
       final tracks = fetcher != null
           ? await fetcher(videoId)
-          : await YtMusicService.instance.getRadioQueue(
-              videoId,
-              countryCode: settings.countryCode,
-            );
+          : _isOffline
+              ? _offlineRadioTracks()
+              : await YtMusicService.instance.getRadioQueue(
+                  videoId,
+                  countryCode: settings.countryCode,
+                );
       if (_disposed) return;
       final existingIds = _queue.map((s) => s.videoId).toSet();
       final fresh = tracks.where((t) => !existingIds.contains(t.videoId)).toList();
@@ -1778,6 +2512,16 @@ class DwaniPlayerProvider extends ChangeNotifier {
         unawaited(_prewarmNextTrack(_trackMetadataGen));
       }
     } catch (_) {}
+  }
+
+  /// Downloaded songs ordered by play count, for offline autoplay.
+  List<SongItem> _offlineRadioTracks() {
+    final songs = [...library.downloadedSongs];
+    songs.sort(
+      (a, b) => (library.playCounts[b.videoId] ?? 0)
+          .compareTo(library.playCounts[a.videoId] ?? 0),
+    );
+    return songs.take(25).toList();
   }
 
   bool _canRecoverTrack(SongItem? song) {
@@ -1827,6 +2571,22 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _syncBackgroundNotification();
   }
 
+  /// If the user paused/stopped while this track was loading, finish the
+  /// load quietly (source stays ready for a later resume) instead of
+  /// auto-playing. Returns true when the caller should stop here.
+  bool _honourPauseIntent() {
+    if (_wantsPlayback) return false;
+    _inStreamSetup = false;
+    _isLoading = false;
+    _isPlaying = false;
+    if (_isCrossfading) {
+      _cancelCrossfade(stopOutgoing: true);
+    }
+    notifyListeners();
+    _syncBackgroundNotification();
+    return true;
+  }
+
   Future<void> _startCurrentTrack({
     bool isRecovery = false,
     bool isCrossfade = false,
@@ -1835,8 +2595,37 @@ class DwaniPlayerProvider extends ChangeNotifier {
     final song = currentSong;
     if (song == null) return;
 
+    // Starting a track is an explicit play intent; pause/stop during the
+    // load clear this again and are honoured before play() below.
+    _wantsPlayback = true;
     if (!isCrossfade) {
       _cancelCrossfade(stopOutgoing: true);
+      _outgoingLoudnessDb = null;
+      _outgoingNormGainDb = 0.0;
+    }
+    // Snap to this track's normalization gain from the learned cache
+    // (covers downloads/offline and repeat plays). Fresh metadata from
+    // stream resolution below ramps from here if it differs. During a
+    // crossfade the ramp automation smooths the incoming side anyway.
+    _normRampTimer?.cancel();
+    _normRampTimer = null;
+    _currentLoudnessDb = _loudnessCache[song.videoId];
+    _appliedNormGainDb = _desiredNormGainDb(_currentLoudnessDb);
+    if (!_loudnessCache.isLoaded) {
+      final songId = song.videoId;
+      unawaited(
+        _loudnessCache.load().then((_) {
+          if (_disposed || currentSong?.videoId != songId) return;
+          if (_currentLoudnessDb == null) {
+            final cached = _loudnessCache[songId];
+            if (cached != null) {
+              _currentLoudnessDb = cached;
+              _rampNormalizationGain(_desiredNormGainDb(cached));
+              notifyListeners();
+            }
+          }
+        }),
+      );
     }
 
     final gen = ++_loadGeneration;
@@ -1918,6 +2707,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
           _isLoading = false;
           notifyListeners();
           _syncBackgroundNotification();
+          if (_honourPauseIntent()) return;
           if (isCrossfade) {
             _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
           }
@@ -1937,6 +2727,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         } else {
           await _fallbackPlayer!.setSource(DeviceFileSource(offlinePath));
           if (_disposed || gen != _loadGeneration) return;
+          if (_honourPauseIntent()) return;
           await _fallbackPlayer!.resume();
           if (_disposed || gen != _loadGeneration) return;
           _inStreamSetup = false;
@@ -1946,6 +2737,23 @@ class DwaniPlayerProvider extends ChangeNotifier {
             _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
           }
         }
+        return;
+      }
+
+      // Offline Mode: a non-downloaded song cannot stream. Say so plainly
+      // instead of failing obscurely in the resolver.
+      if (_isOffline) {
+        if (_isCrossfading) {
+          _cancelCrossfade(stopOutgoing: true);
+        }
+        _inStreamSetup = false;
+        _isLoading = false;
+        _isPlaying = false;
+        _errorMessage =
+            '"${song.title}" is not downloaded. Connect to the internet or '
+            'turn off Offline Mode to stream it.';
+        notifyListeners();
+        _syncBackgroundNotification();
         return;
       }
 
@@ -2008,6 +2816,17 @@ class DwaniPlayerProvider extends ChangeNotifier {
       final info = await infoFuture;
       if (_disposed || gen != _loadGeneration) return;
       _activeStreamInfo = info;
+      if (info.loudnessDb != null) {
+        // Learn it for downloads/offline/repeat plays, and ramp the
+        // live gain if this is the first time we've seen this track's
+        // loudness (avoids a sudden volume jump at track start).
+        unawaited(_loudnessCache.remember(song.videoId, info.loudnessDb));
+        if (_currentLoudnessDb != info.loudnessDb) {
+          _currentLoudnessDb = info.loudnessDb;
+          _rampNormalizationGain(_desiredNormGainDb(info.loudnessDb));
+          notifyListeners();
+        }
+      }
 
       if (_useJustAudio) {
         unawaited(_audioSession?.setActive(true));
@@ -2072,6 +2891,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         _isLoading = false;
         notifyListeners();
         _syncBackgroundNotification();
+        if (_honourPauseIntent()) return;
         if (isCrossfade) {
           _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
         }
@@ -2103,6 +2923,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
           ),
         );
         if (_disposed || gen != _loadGeneration) return;
+        if (_honourPauseIntent()) return;
         await _fallbackPlayer!.resume();
         if (_disposed || gen != _loadGeneration) return;
         _isLoading = false;
@@ -2115,6 +2936,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
     } catch (e) {
       if (_disposed || gen != _loadGeneration) return;
       _inStreamSetup = false;
+      if (!_wantsPlayback) {
+        // User paused/stopped during the load; don't recover into playback.
+        _isLoading = false;
+        _isPlaying = false;
+        notifyListeners();
+        _syncBackgroundNotification();
+        return;
+      }
       if (isCrossfade) {
         _cancelCrossfade(stopOutgoing: true);
       }
@@ -2135,6 +2964,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> retryCurrent() async {
+    _cancelSleepTimerForManualAction();
     final song = currentSong;
     if (song != null) {
       LosslessModuleService.instance.invalidateStreamCache(song.videoId);
@@ -2352,7 +3182,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
   Future<void> togglePlayPause() async {
     if (currentSong == null) return;
     _pausedByAudioFocus = false;
+    if (_isLoading) {
+      // Track is still loading: flip the intent the load will honour
+      // instead of starting a second load or being ignored.
+      _wantsPlayback = !_wantsPlayback;
+      if (!_wantsPlayback) {
+        _cancelSleepTimerForManualAction();
+        _cancelCrossfade(stopOutgoing: true);
+      }
+      notifyListeners();
+      _syncBackgroundNotification();
+      return;
+    }
     if (_isPlaying) {
+      _cancelSleepTimerForManualAction();
+      _wantsPlayback = false;
       _cancelCrossfade(stopOutgoing: true);
       if (_useJustAudio) {
         await _justPlayer?.pause();
@@ -2360,6 +3204,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         await _fallbackPlayer?.pause();
       }
     } else {
+      _wantsPlayback = true;
       if (_errorMessage != null) {
         await _startCurrentTrack();
       } else if (_useJustAudio) {
@@ -2381,6 +3226,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> seekTo(Duration target) async {
+    if (_sleepTimerMode == SleepTimerMode.endOfTrack && _isSleepFading) {
+      final fadeDur = SleepTimerLogic.endOfTrackFadeDuration(
+        settings.sleepFadeDuration,
+      );
+      if (_duration - target > fadeDur) {
+        _cancelSleepFade();
+      }
+    }
     if (_isCrossfading) {
       _cancelCrossfade(stopOutgoing: true);
     }
@@ -2404,18 +3257,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
     if ((clamped - _volume).abs() < 0.005) return;
     _volume = clamped;
     notifyListeners();
-    if (_isCrossfading && _crossfadeStarted) {
-      _applyCrossfadeVolumes(_crossfadeProgress);
-    } else if (_useJustAudio) {
-      await _justPlayer?.setVolume(_volume);
-    } else {
-      await _fallbackPlayer?.setVolume(_volume);
-    }
+    // The slider sets the user's base volume; an active sleep fade
+    // keeps scaling it until the fade ends or is cancelled.
+    _applyEffectiveVolume();
   }
 
-  Future<void> skipNext() async {
+  Future<void> skipNext({bool manual = true}) async {
     final nextIdx = _resolveNextIndex();
     if (nextIdx == null) return;
+    if (manual) {
+      // Manual skip cancels stop-after-this-song, and cancels a running
+      // sleep fade (restoring volume). Internal advances on track
+      // completion pass manual: false so a duration fade continues
+      // across the track boundary until the timer expires.
+      _cancelSleepTimerForManualAction();
+    }
     _currentIndex = nextIdx;
     await _startCurrentTrack();
   }
@@ -2427,6 +3283,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
       return;
     }
     if (_currentIndex > 0) {
+      _cancelSleepTimerForManualAction();
       _currentIndex--;
       await _startCurrentTrack();
     } else {
@@ -2498,41 +3355,260 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _syncQueueToHandler();
   }
 
+  /// Arms a duration sleep timer, or cancels any sleep timer when
+  /// [duration] is null. During the last [DwaniSettingsProvider.sleepFadeDuration]
+  /// the volume fades to zero before playback pauses; a fade of zero
+  /// stops abruptly as before.
   void setSleepTimer(Duration? duration) {
-    _sleepTimer?.cancel();
-    _sleepTicker?.cancel();
-    if (duration == null) {
-      _sleepRemaining = null;
+    _clearSleepTimer();
+    if (duration == null || duration <= Duration.zero) {
       notifyListeners();
       return;
     }
+    _sleepTimerMode = SleepTimerMode.duration;
+    _sleepDeadline = _now().add(duration);
+    _sleepTimerDuration = duration;
     _sleepRemaining = duration;
+    final gen = ++_sleepGeneration;
     notifyListeners();
 
-    _sleepTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_sleepRemaining == null) return;
-      final next = _sleepRemaining! - const Duration(seconds: 1);
-      if (next <= Duration.zero) {
-        _sleepRemaining = null;
-        _sleepTicker?.cancel();
-      } else {
-        _sleepRemaining = next;
+    _sleepTicker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (_disposed || gen != _sleepGeneration) return;
+      final deadline = _sleepDeadline;
+      if (deadline == null) return;
+      final remaining = deadline.difference(_now());
+      if (remaining <= Duration.zero) {
+        unawaited(_expireSleepTimer(gen));
+        return;
       }
-      notifyListeners();
+      final display = Duration(
+        seconds: (remaining.inMilliseconds / 1000).ceil(),
+      );
+      if (display != _sleepRemaining) {
+        _sleepRemaining = display;
+        notifyListeners();
+      }
+      _maybeStartSleepFade(gen, remaining);
     });
 
-    _sleepTimer = Timer(duration, () async {
-      _sleepRemaining = null;
-      _sleepTicker?.cancel();
-      _cancelCrossfade(stopOutgoing: true);
-      if (_useJustAudio) {
-        await _justPlayer?.pause();
-      } else {
-        await _fallbackPlayer?.pause();
-      }
-      notifyListeners();
-      _syncBackgroundNotification();
+    // Backstop expiry in case the ticker is throttled in the background.
+    _sleepTimer = Timer(duration, () {
+      unawaited(_expireSleepTimer(gen));
     });
+    _maybeStartSleepFade(gen, duration);
+  }
+
+  /// Arms "stop after this song": playback stops when the current track
+  /// finishes (with a short fade over its last seconds), without
+  /// crossfading, advancing the queue, or appending autoplay radio.
+  /// A manual skip or starting another track cancels it.
+  void setSleepTimerEndOfTrack() {
+    _clearSleepTimer();
+    _sleepTimerMode = SleepTimerMode.endOfTrack;
+    _sleepGeneration++;
+    notifyListeners();
+    // If the track is already inside the fade window, start fading now.
+    if (_isPlaying && !_isLoading) {
+      _evaluatePlaybackTransitions(_position);
+    }
+  }
+
+  void _maybeStartSleepFade(int gen, Duration remaining) {
+    if (_isSleepFading || _disposed || gen != _sleepGeneration) return;
+    if (!_isPlaying && !_isLoading) return;
+    final fadeDur = settings.sleepFadeDuration;
+    if (!SleepTimerLogic.shouldFade(
+      remaining: remaining,
+      fadeDuration: fadeDur,
+    )) {
+      return;
+    }
+    _isSleepFading = true;
+    _sleepFadeGain = SleepTimerLogic.fadeGain(
+      remaining: remaining,
+      fadeDuration: fadeDur,
+    );
+    _applyEffectiveVolume();
+    notifyListeners();
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (_disposed || gen != _sleepGeneration) return;
+      final deadline = _sleepDeadline;
+      if (deadline == null) return;
+      final left = deadline.difference(_now());
+      if (left <= Duration.zero) {
+        unawaited(_expireSleepTimer(gen));
+        return;
+      }
+      final currentFadeDur = settings.sleepFadeDuration;
+      if (!SleepTimerLogic.shouldFade(
+        remaining: left,
+        fadeDuration: currentFadeDur,
+      )) {
+        // Fade was shortened/switched off mid-fade: restore volume and
+        // let the timer expire normally.
+        _cancelSleepFade();
+        notifyListeners();
+        return;
+      }
+      _sleepFadeGain = SleepTimerLogic.fadeGain(
+        remaining: left,
+        fadeDuration: currentFadeDur,
+      );
+      _applyEffectiveVolume();
+    });
+  }
+
+  Future<void> _expireSleepTimer(int gen) async {
+    if (_disposed || gen != _sleepGeneration) return;
+    _sleepGeneration++;
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTicker?.cancel();
+    _sleepTicker = null;
+    _sleepTimerMode = SleepTimerMode.off;
+    _sleepRemaining = null;
+    _sleepDeadline = null;
+    _sleepTimerDuration = null;
+    // Honoured even if a track is still loading when the timer fires:
+    // _honourPauseIntent stops the load from auto-playing.
+    _wantsPlayback = false;
+    _cancelCrossfade(stopOutgoing: true);
+    if (_useJustAudio) {
+      await _justPlayer?.pause();
+    } else {
+      await _fallbackPlayer?.pause();
+    }
+    // Restore the user's volume now that playback has stopped, so the
+    // next play is at normal level.
+    _cancelSleepFade();
+    notifyListeners();
+    _syncBackgroundNotification();
+  }
+
+  /// Cancels any armed sleep timer and restores full volume.
+  void _clearSleepTimer({bool restoreVolume = true}) {
+    _sleepGeneration++;
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepTicker?.cancel();
+    _sleepTicker = null;
+    _sleepTimerMode = SleepTimerMode.off;
+    _sleepRemaining = null;
+    _sleepDeadline = null;
+    _sleepTimerDuration = null;
+    _cancelSleepFade(restoreVolume: restoreVolume);
+  }
+
+  /// Manual pause/skip/new-track during a running fade, or with
+  /// stop-after-this-song armed, cancels the sleep timer and restores
+  /// volume immediately. A duration timer that has not started fading
+  /// survives track changes.
+  void _cancelSleepTimerForManualAction() {
+    if (_isSleepFading ||
+        SleepTimerLogic.manualTrackChangeCancels(_sleepTimerMode)) {
+      _clearSleepTimer();
+      notifyListeners();
+    }
+  }
+
+  void _cancelSleepFade({bool restoreVolume = true}) {
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = null;
+    if (!_isSleepFading && _sleepFadeGain == 1.0) return;
+    _isSleepFading = false;
+    _sleepFadeGain = 1.0;
+    if (restoreVolume) {
+      _applyEffectiveVolume();
+    }
+  }
+
+  /// Ramps the applied normalization gain toward [desiredDb] over
+  /// ~400ms so toggle/target changes and late-arriving metadata don't
+  /// jump the volume. Composes through _applyEffectiveVolume, so it
+  /// rides along with sleep fade and crossfade automation.
+  void _rampNormalizationGain(double desiredDb) {
+    _normRampTimer?.cancel();
+    _normRampTimer = null;
+    if ((_appliedNormGainDb - desiredDb).abs() < 0.01) {
+      _appliedNormGainDb = desiredDb;
+      _applyEffectiveVolume();
+      return;
+    }
+    final startDb = _appliedNormGainDb;
+    const totalMs = 400;
+    var elapsedMs = 0;
+    _normRampTimer = Timer.periodic(const Duration(milliseconds: 50), (
+      timer,
+    ) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
+      elapsedMs += 50;
+      final t = (elapsedMs / totalMs).clamp(0.0, 1.0);
+      _appliedNormGainDb = startDb + (desiredDb - startDb) * t;
+      _applyEffectiveVolume();
+      if (t >= 1.0) {
+        timer.cancel();
+        if (identical(_normRampTimer, timer)) _normRampTimer = null;
+      }
+    });
+  }
+
+  /// Applies user volume × sleep fade gain × normalization gain to
+  /// whichever engine(s) are live. During a crossfade both players are
+  /// scaled together (each with its own track's normalization); during
+  /// crossfade setup the incoming player stays silent until the ramp.
+  void _applyEffectiveVolume() {
+    if (_disposed) return;
+    if (_isCrossfading && _crossfadeStarted) {
+      _applyCrossfadeVolumes(_crossfadeProgress);
+      return;
+    }
+    if (_useJustAudio) {
+      if (_isCrossfading) {
+        unawaited(
+          _justPlayer?.setVolume(0.0).catchError((Object _) {}),
+        );
+        unawaited(
+          _outgoingJustPlayer
+              ?.setVolume(_outgoingEffectiveVolume)
+              .catchError((Object _) {}),
+        );
+      } else {
+        unawaited(
+          _justPlayer?.setVolume(_effectiveVolume).catchError((Object _) {}),
+        );
+        unawaited(
+          _outgoingJustPlayer
+              ?.setVolume(_outgoingEffectiveVolume)
+              .catchError((Object _) {}),
+        );
+      }
+    } else {
+      if (_isCrossfading) {
+        unawaited(
+          _fallbackPlayer?.setVolume(0.0).catchError((Object _) {}),
+        );
+        unawaited(
+          _outgoingFallbackPlayer
+              ?.setVolume(_outgoingEffectiveVolume)
+              .catchError((Object _) {}),
+        );
+      } else {
+        unawaited(
+          _fallbackPlayer
+              ?.setVolume(_effectiveVolume)
+              .catchError((Object _) {}),
+        );
+        unawaited(
+          _outgoingFallbackPlayer
+              ?.setVolume(_outgoingEffectiveVolume)
+              .catchError((Object _) {}),
+        );
+      }
+    }
   }
 
   @override
@@ -2560,10 +3636,17 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _loadGeneration++;
     _sleepTimer?.cancel();
     _sleepTicker?.cancel();
+    // The audio-handler player can outlive this provider; never leave
+    // it at a faded volume.
+    _cancelSleepFade();
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
     _isCrossfading = false;
     _clearPlayerSubs();
+    for (final sub in _sessionSubs) {
+      sub.cancel();
+    }
+    _sessionSubs.clear();
     _disposeOutgoingPlayer(stopFirst: false);
     if (_justPlayer != null &&
         _justPlayer != DwaniAudioHandler.instance?.player) {
@@ -2616,7 +3699,8 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final savedCookie = prefs.getString(_keyCookie);
+    final savedCookie =
+        await SecureSecretStore.instance.readMigrating(_keyCookie, prefs);
     final normalized =
         savedCookie != null ? JioSaavnService.normalizeCookieInput(savedCookie) : '';
     _cookie = normalized.isNotEmpty ? normalized : null;
@@ -2657,7 +3741,8 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
       _profile = user;
 
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyCookie, normalized);
+      await SecureSecretStore.instance
+          .write(_keyCookie, normalized, prefs: prefs);
       await prefs.setString(_keyProfile, jsonEncode(user.toJson()));
 
       notifyListeners();
@@ -2682,7 +3767,7 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
     _likedTracks = [];
     _errorMessage = null;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_keyCookie);
+    await SecureSecretStore.instance.delete(_keyCookie, prefs: prefs);
     await prefs.remove(_keyProfile);
     notifyListeners();
   }
@@ -2714,6 +3799,7 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
     } on JioSaavnAuthExpiredException {
       _cookie = null;
       _profile = null;
+      unawaited(SecureSecretStore.instance.delete(_keyCookie));
       _errorMessage = 'JioSaavn session expired. Please sign in again.';
     } catch (e) {
       _errorMessage = 'Could not load JioSaavn library: $e';
@@ -2736,6 +3822,7 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
     } on JioSaavnAuthExpiredException {
       _cookie = null;
       _profile = null;
+      unawaited(SecureSecretStore.instance.delete(_keyCookie));
       _errorMessage = 'JioSaavn session expired. Please sign in again.';
       notifyListeners();
       return const [];
@@ -3001,10 +4088,16 @@ class DwaniSpotifyProvider extends ChangeNotifier {
         ? savedClientId
         : SpotifyService.defaultClientId;
 
-    final savedToken = (prefs.getString(_keyAccessToken) ?? '').trim();
+    final savedToken = (await SecureSecretStore.instance
+                .readMigrating(_keyAccessToken, prefs) ??
+            '')
+        .trim();
     _accessToken = savedToken.isNotEmpty ? savedToken : null;
 
-    final savedRefresh = (prefs.getString(_keyRefreshToken) ?? '').trim();
+    final savedRefresh = (await SecureSecretStore.instance
+                .readMigrating(_keyRefreshToken, prefs) ??
+            '')
+        .trim();
     _refreshToken = savedRefresh.isNotEmpty ? savedRefresh : null;
     _expiresAtMs = prefs.getInt(_keyExpiresAtMs) ?? 0;
 
@@ -3046,11 +4139,13 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     _expiresAtMs = tokenSet.expiresAtMs;
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyAccessToken, _accessToken!);
+    await SecureSecretStore.instance
+        .write(_keyAccessToken, _accessToken!, prefs: prefs);
     if (_refreshToken != null && _refreshToken!.isNotEmpty) {
-      await prefs.setString(_keyRefreshToken, _refreshToken!);
+      await SecureSecretStore.instance
+          .write(_keyRefreshToken, _refreshToken!, prefs: prefs);
     } else {
-      await prefs.remove(_keyRefreshToken);
+      await SecureSecretStore.instance.delete(_keyRefreshToken, prefs: prefs);
     }
     await prefs.setInt(_keyExpiresAtMs, _expiresAtMs);
   }
@@ -3064,8 +4159,8 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     _likedTracks = [];
     _searchResults = [];
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_keyAccessToken);
-    await prefs.remove(_keyRefreshToken);
+    await SecureSecretStore.instance.delete(_keyAccessToken, prefs: prefs);
+    await SecureSecretStore.instance.delete(_keyRefreshToken, prefs: prefs);
     await prefs.remove(_keyExpiresAtMs);
     await prefs.remove(_keyProfile);
   }

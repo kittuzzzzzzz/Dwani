@@ -106,7 +106,37 @@ bool StartsWithIgnoreCase(const std::wstring& value, const std::wstring& prefix)
   return _wcsnicmp(value.c_str(), prefix.c_str(), prefix.size()) == 0;
 }
 
-void TerminateRunningApp(const std::wstring& exe_name) {
+// Normalizes a directory path for comparison: absolute, "." / ".."
+// resolved lexically, no trailing separator (except a drive root).
+std::wstring NormalizeDirForCompare(const std::wstring& dir) {
+  std::error_code ec;
+  std::filesystem::path path(dir);
+  if (!path.is_absolute()) {
+    path = std::filesystem::absolute(path, ec);
+    if (ec) return std::wstring();
+  }
+  std::wstring normalized = path.lexically_normal().wstring();
+  while (normalized.size() > 3 &&
+         (normalized.back() == L'\\' || normalized.back() == L'/')) {
+    normalized.pop_back();
+  }
+  return normalized;
+}
+
+bool DirsEqualIgnoreCase(const std::wstring& a, const std::wstring& b) {
+  const std::wstring na = NormalizeDirForCompare(a);
+  const std::wstring nb = NormalizeDirForCompare(b);
+  return !na.empty() && !nb.empty() && EqualsIgnoreCase(na, nb);
+}
+
+// Terminates only processes whose image actually lives in install_dir.
+// Matching the exe name alone would kill an unrelated same-named
+// process (or a Dwani copy running from a different folder).
+void TerminateRunningApp(const std::wstring& exe_name,
+                         const std::wstring& install_dir) {
+  const std::wstring target_dir = NormalizeDirForCompare(install_dir);
+  if (target_dir.empty()) return;
+
   HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot == INVALID_HANDLE_VALUE) return;
 
@@ -114,15 +144,36 @@ void TerminateRunningApp(const std::wstring& exe_name) {
   entry.dwSize = sizeof(entry);
   if (Process32FirstW(snapshot, &entry)) {
     do {
-      if (_wcsicmp(entry.szExeFile, exe_name.c_str()) == 0) {
-        HANDLE proc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
-                                  entry.th32ProcessID);
-        if (proc != nullptr) {
+      if (_wcsicmp(entry.szExeFile, exe_name.c_str()) != 0) continue;
+      if (entry.th32ProcessID == GetCurrentProcessId()) continue;
+
+      HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION |
+                                    PROCESS_TERMINATE | SYNCHRONIZE,
+                                FALSE, entry.th32ProcessID);
+      if (proc == nullptr) continue;
+
+      std::wstring image_path(MAX_PATH, L'\0');
+      DWORD image_len = static_cast<DWORD>(image_path.size());
+      while (!QueryFullProcessImageNameW(proc, 0, image_path.data(),
+                                         &image_len)) {
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+            image_path.size() >= static_cast<size_t>(32768)) {
+          image_len = 0;
+          break;
+        }
+        image_path.resize(image_path.size() * 2);
+        image_len = static_cast<DWORD>(image_path.size());
+      }
+      if (image_len > 0) {
+        image_path.resize(image_len);
+        const std::wstring image_dir =
+            std::filesystem::path(image_path).parent_path().wstring();
+        if (DirsEqualIgnoreCase(image_dir, target_dir)) {
           TerminateProcess(proc, 0);
           WaitForSingleObject(proc, 3000);
-          CloseHandle(proc);
         }
       }
+      CloseHandle(proc);
     } while (Process32NextW(snapshot, &entry));
   }
   CloseHandle(snapshot);
@@ -271,6 +322,74 @@ void RegisterUninstaller(const std::wstring& install_dir,
   RegCloseKey(key);
 }
 
+std::wstring ReadRegisteredInstallLocation() {
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, kUninstallRegKey, 0, KEY_READ,
+                    &key) != ERROR_SUCCESS) {
+    return std::wstring();
+  }
+  std::wstring value;
+  DWORD type = 0;
+  DWORD bytes = 0;
+  if (RegQueryValueExW(key, L"InstallLocation", nullptr, &type, nullptr,
+                       &bytes) == ERROR_SUCCESS &&
+      (type == REG_SZ || type == REG_EXPAND_SZ) && bytes > 0) {
+    value.resize(bytes / sizeof(wchar_t));
+    DWORD written = bytes;
+    if (RegQueryValueExW(key, L"InstallLocation", nullptr, nullptr,
+                         reinterpret_cast<BYTE*>(value.data()),
+                         &written) == ERROR_SUCCESS) {
+      value.resize(written / sizeof(wchar_t));
+      while (!value.empty() && value.back() == L'\0') value.pop_back();
+    } else {
+      value.clear();
+    }
+  }
+  RegCloseKey(key);
+  return value;
+}
+
+// An uninstall target is only safe to recursively delete when it is
+// demonstrably the Dwani install folder: not a drive root, not a known
+// user/system folder itself, and carrying an install marker (the app
+// exe, or a registry InstallLocation pointing at this exact folder).
+// This stops e.g. running the downloaded setup with --uninstall from
+// Downloads, or a stray --install-dir, from wiping an unrelated folder.
+bool IsSafeUninstallDir(const std::wstring& dir) {
+  const std::wstring target = NormalizeDirForCompare(dir);
+  if (target.empty()) return false;
+
+  const std::filesystem::path target_path(target);
+  if (!target_path.is_absolute() || target_path.filename().empty() ||
+      target_path == target_path.root_path()) {
+    return false;
+  }
+
+  const KNOWNFOLDERID* known_folders[] = {
+      &FOLDERID_Profile,       &FOLDERID_Desktop,
+      &FOLDERID_Documents,     &FOLDERID_Downloads,
+      &FOLDERID_Pictures,      &FOLDERID_Music,
+      &FOLDERID_Videos,        &FOLDERID_Public,
+      &FOLDERID_LocalAppData,  &FOLDERID_RoamingAppData,
+      &FOLDERID_UserProgramFiles, &FOLDERID_Programs,
+      &FOLDERID_ProgramFiles,  &FOLDERID_ProgramFilesX86,
+      &FOLDERID_Windows,       &FOLDERID_System,
+  };
+  for (const KNOWNFOLDERID* folder_id : known_folders) {
+    const std::wstring known = GetKnownFolder(*folder_id);
+    if (!known.empty() && DirsEqualIgnoreCase(target, known)) {
+      return false;
+    }
+  }
+
+  std::error_code ec;
+  if (std::filesystem::exists(target_path / kExeName, ec)) {
+    return true;
+  }
+  const std::wstring registered = ReadRegisteredInstallLocation();
+  return !registered.empty() && DirsEqualIgnoreCase(target, registered);
+}
+
 void PostProgress(HWND hwnd, int percent, const wchar_t* text) {
   if (!hwnd) return;
   auto* msg = new std::wstring(text);
@@ -281,7 +400,7 @@ void PostProgress(HWND hwnd, int percent, const wchar_t* text) {
 bool PerformInstall(const InstallOptions& opts, HWND progress_hwnd,
                     std::wstring* error_out) {
   PostProgress(progress_hwnd, 10, L"Closing running instances of Dwani...");
-  TerminateRunningApp(kExeName);
+  TerminateRunningApp(kExeName, opts.install_dir);
 
   wchar_t temp_dir[MAX_PATH]{};
   GetTempPathW(MAX_PATH, temp_dir);
@@ -340,6 +459,25 @@ bool PerformInstall(const InstallOptions& opts, HWND progress_hwnd,
 }
 
 bool PerformUninstall(const InstallOptions& opts) {
+  // Never trust a command-line --install-dir for recursive deletion:
+  // the only uninstall target is the folder this executable itself
+  // lives in (the installed Uninstall.exe sits in the install folder),
+  // and even that must pass IsSafeUninstallDir before anything is
+  // removed. opts.install_dir is deliberately ignored here.
+  const std::wstring self_dir =
+      std::filesystem::path(GetSelfExePath()).parent_path().wstring();
+  const std::wstring target_dir = NormalizeDirForCompare(self_dir);
+  if (!IsSafeUninstallDir(target_dir)) {
+    if (!opts.silent) {
+      MessageBoxW(nullptr,
+                  L"This program is not running from a Dwani install "
+                  L"folder, so nothing was uninstalled. Run Uninstall.exe "
+                  L"from the folder where Dwani is installed.",
+                  L"Uninstall Dwani", MB_OK | MB_ICONERROR);
+    }
+    return false;
+  }
+
   if (!opts.silent) {
     int ans = MessageBoxW(
         nullptr,
@@ -350,7 +488,7 @@ bool PerformUninstall(const InstallOptions& opts) {
     }
   }
 
-  TerminateRunningApp(kExeName);
+  TerminateRunningApp(kExeName, target_dir);
 
   std::error_code ec;
   std::wstring programs_dir = GetKnownFolder(FOLDERID_Programs);
@@ -366,11 +504,6 @@ bool PerformUninstall(const InstallOptions& opts) {
 
   RegDeleteKeyW(HKEY_CURRENT_USER, kUninstallRegKey);
 
-  std::wstring self_dir =
-      std::filesystem::path(GetSelfExePath()).parent_path().wstring();
-  std::wstring target_dir =
-      opts.install_dir.empty() ? self_dir : opts.install_dir;
-
   // Remove contents now except running Uninstall.exe, then self-delete folder.
   for (const auto& entry :
        std::filesystem::directory_iterator(target_dir, ec)) {
@@ -379,21 +512,28 @@ bool PerformUninstall(const InstallOptions& opts) {
     }
   }
 
-  std::wstring cleanup_cmd =
-      L"cmd.exe /c ping -n 2 127.0.0.1 >nul & rmdir /s /q \"" + target_dir +
-      L"\"";
-  wchar_t temp_dir[MAX_PATH]{};
-  GetTempPathW(MAX_PATH, temp_dir);
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESHOWWINDOW;
-  si.wShowWindow = SW_HIDE;
-  PROCESS_INFORMATION pi{};
-  if (CreateProcessW(nullptr, cleanup_cmd.data(), nullptr, nullptr, FALSE,
-                     CREATE_NO_WINDOW, nullptr,
-                     temp_dir[0] ? temp_dir : nullptr, &si, &pi)) {
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+  // The delayed self-delete goes through cmd.exe, which would expand
+  // %VAR% inside the quoted path; skip it for such paths (the folder
+  // is already emptied except Uninstall.exe) rather than risk cmd
+  // acting on a different directory. '"' cannot occur in a Windows
+  // path, but is checked for the same reason.
+  if (target_dir.find_first_of(L"\"%") == std::wstring::npos) {
+    std::wstring cleanup_cmd =
+        L"cmd.exe /c ping -n 2 127.0.0.1 >nul & rmdir /s /q \"" + target_dir +
+        L"\"";
+    wchar_t temp_dir[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, temp_dir);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cleanup_cmd.data(), nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr,
+                       temp_dir[0] ? temp_dir : nullptr, &si, &pi)) {
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
   }
 
   if (!opts.silent) {
@@ -638,7 +778,11 @@ InstallOptions ParseCommandLine() {
     LocalFree(argv);
   }
 
-  if (!opts.uninstall && opts.install_dir.empty()) {
+  if (opts.uninstall) {
+    // --install-dir is an install-time option only; it must never
+    // select the folder an uninstall recursively deletes.
+    opts.install_dir.clear();
+  } else if (opts.install_dir.empty()) {
     opts.install_dir = DefaultInstallDir();
   }
   return opts;

@@ -6,7 +6,9 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
+import 'secure_secret_store.dart';
 import 'ytmusic_service.dart';
+import 'loudness_normalization.dart';
 
 class LosslessModuleTestResult {
   final bool ok;
@@ -115,7 +117,11 @@ class LosslessModuleService {
     final savedName = (prefs.getString(_prefName) ?? '').trim();
     _moduleName = savedName.isNotEmpty ? savedName : defaultModuleName;
     _endpointUrl = normalizeEndpointUrl(prefs.getString(_prefEndpointUrl));
-    _authHeader = (prefs.getString(_prefAuthHeader) ?? '').trim();
+    _authHeader =
+        (await SecureSecretStore.instance
+                    .readMigrating(_prefAuthHeader, prefs) ??
+                '')
+            .trim();
   }
 
   Future<void> saveConfig({
@@ -146,9 +152,10 @@ class LosslessModuleService {
       await prefs.setString(_prefEndpointUrl, _endpointUrl);
     }
     if (_authHeader.isEmpty) {
-      await prefs.remove(_prefAuthHeader);
+      await SecureSecretStore.instance.delete(_prefAuthHeader, prefs: prefs);
     } else {
-      await prefs.setString(_prefAuthHeader, _authHeader);
+      await SecureSecretStore.instance
+          .write(_prefAuthHeader, _authHeader, prefs: prefs);
     }
   }
 
@@ -482,6 +489,16 @@ class LosslessModuleService {
           _parseInt(map['channels'] ?? map['audioChannels'] ?? map['audio_channels']) ??
               2;
 
+      // Optional integrated loudness (dB above the -14 LUFS-ish
+      // reference, same convention as YouTube's loudnessDb). Modules
+      // that don't report it simply don't normalize.
+      final loudnessDb = LoudnessNormalization.parseLoudnessDb(
+        map['loudnessDb'] ??
+            map['loudness_db'] ??
+            map['integratedLoudnessDb'] ??
+            map['integrated_loudness_db'],
+      );
+
       final headers = <String, String>{};
       if (resolvedUri.host == requestUri.host &&
           resolvedUri.port == requestUri.port) {
@@ -508,6 +525,7 @@ class LosslessModuleService {
           sampleRateHz: sampleRateHz,
           bitrateBps: bitrateBps,
           channels: channels,
+          loudnessDb: loudnessDb,
         ),
       );
     }
@@ -715,6 +733,7 @@ class _ModuleStreamCandidate {
   final int? sampleRateHz;
   final int? bitrateBps;
   final int? channels;
+  final double? loudnessDb;
 
   const _ModuleStreamCandidate({
     required this.url,
@@ -725,6 +744,7 @@ class _ModuleStreamCandidate {
     this.sampleRateHz,
     this.bitrateBps,
     this.channels,
+    this.loudnessDb,
   });
 
   AudioStreamInfo toAudioStreamInfo() {
@@ -738,6 +758,7 @@ class _ModuleStreamCandidate {
       channels: channels,
       codec: codec,
       clientTag: LosslessModuleService.clientTag,
+      loudnessDb: loudnessDb,
     );
   }
 }

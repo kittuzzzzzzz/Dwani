@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Auto Backup rules for API < 31 (android:fullBackupContent).
+  Excludes every SharedPreferences file that can hold credentials:
+  - FlutterSharedPreferences.xml: legacy plaintext secrets (pre-migration)
+    plus all other app prefs; excluded wholesale so a secret can never
+    reach a cloud backup via prefs.
+  - FlutterSecureStorage*.xml / FlutterSecureKeyStorage.xml:
+    flutter_secure_storage ciphertext + wrapped keys. The wrapping key
+    lives in the Android KeyStore and is not backed up, so backing these
+    up would be useless at best and breaks restore (unwrap failures).
+  Other app data (files, databases) remains backed up.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureKeyStorage.xml" />
+    <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration.xml" />
+</full-backup-content>

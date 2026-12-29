@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt;
 
 import '../models/music_models.dart';
+import 'loudness_normalization.dart';
 
 class HomeMoodChip {
   final String label;
@@ -1678,6 +1679,14 @@ class YtMusicService {
     final streamingData = json['streamingData'] as Map<String, dynamic>?;
     if (streamingData == null) return null;
 
+    // Integrated loudness (dB above YouTube's -14 LUFS-ish reference).
+    // Per-format values win when present; otherwise the player-level
+    // audioConfig figure applies to the whole track.
+    final playerLoudnessDb = LoudnessNormalization.parseLoudnessDb(
+      (json['playerConfig'] as Map<String, dynamic>?)?['audioConfig']
+          ?['loudnessDb'],
+    );
+
     final hls = streamingData['hlsManifestUrl'] as String?;
     if (preferHls && hls != null && hls.isNotEmpty) {
       final hlsInfo = await _resolveHlsStreamInfo(
@@ -1686,7 +1695,9 @@ class YtMusicService {
         userAgent: userAgent,
         quality: quality,
       );
-      if (hlsInfo != null) return hlsInfo;
+      if (hlsInfo != null) {
+        return hlsInfo.copyWith(loudnessDb: playerLoudnessDb);
+      }
     }
 
     final rawAdaptive =
@@ -1782,6 +1793,9 @@ class YtMusicService {
           channels: channels,
           codec: codecMatch?.group(1),
           clientTag: clientTag,
+          loudnessDb:
+              LoudnessNormalization.parseLoudnessDb(candidate['loudnessDb']) ??
+                  playerLoudnessDb,
         );
       }
       if (status == 403) break;
@@ -1792,12 +1806,13 @@ class YtMusicService {
         onHlsUrl(hls);
         return null;
       }
-      return _resolveHlsStreamInfo(
+      final hlsInfo = await _resolveHlsStreamInfo(
         hlsUrl: hls,
         clientTag: clientTag,
         userAgent: userAgent,
         quality: quality,
       );
+      return hlsInfo?.copyWith(loudnessDb: playerLoudnessDb);
     }
 
     return null;
@@ -2188,6 +2203,11 @@ class AudioStreamInfo {
   final String? clientTag;
   final bool fromCache;
 
+  /// Integrated loudness in dB above YouTube's normalization reference
+  /// (about -14 LUFS), when the source reported it. Positive = louder
+  /// than reference. Null when unknown — never guessed.
+  final double? loudnessDb;
+
   const AudioStreamInfo({
     required this.url,
     required this.headers,
@@ -2199,9 +2219,10 @@ class AudioStreamInfo {
     this.codec,
     this.clientTag,
     this.fromCache = false,
+    this.loudnessDb,
   });
 
-  AudioStreamInfo copyWith({bool? fromCache}) {
+  AudioStreamInfo copyWith({bool? fromCache, double? loudnessDb}) {
     return AudioStreamInfo(
       url: url,
       headers: headers,
@@ -2213,6 +2234,7 @@ class AudioStreamInfo {
       codec: codec,
       clientTag: clientTag,
       fromCache: fromCache ?? this.fromCache,
+      loudnessDb: loudnessDb ?? this.loudnessDb,
     );
   }
 }
