@@ -940,6 +940,28 @@ class DwaniLibraryProvider extends ChangeNotifier {
     await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
   }
 
+  /// Add several songs at once (queue multi-select), deduped by
+  /// videoId against the playlist and within [songs]. Returns how
+  /// many were actually added.
+  Future<int> addSongsToPlaylist(
+    String playlistId,
+    List<SongItem> songs,
+  ) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0 || songs.isEmpty) return 0;
+    final pl = _playlists[idx];
+    final existing = pl.songs.map((s) => s.videoId).toSet();
+    final fresh = <SongItem>[];
+    for (final song in songs) {
+      if (existing.add(song.videoId)) fresh.add(song);
+    }
+    if (fresh.isEmpty) return 0;
+    _playlists[idx] = pl.copyWith(songs: [...pl.songs, ...fresh]);
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+    return fresh.length;
+  }
+
   Future<void> removeSongFromPlaylist(String playlistId, String videoId) async {
     final idx = _playlists.indexWhere((p) => p.id == playlistId);
     if (idx < 0) return;
@@ -1350,6 +1372,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
   final List<SongItem> _queue = [];
   int _currentIndex = -1;
 
+  /// videoIds in [_queue] that AutoPlay (similar-music radio)
+  /// appended, as opposed to tracks the user queued themselves.
+  /// Lets the queue UI badge them with ∞. Session-only: the queue
+  /// itself is not persisted, so neither is this.
+  final Set<String> _autoplayQueueIds = {};
+
   bool _isPlaying = false;
   bool _isLoading = false;
   bool _shuffle = false;
@@ -1495,10 +1523,17 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   @visibleForTesting
-  void debugSetQueue(List<SongItem> songs, {int currentIndex = 0}) {
+  void debugSetQueue(
+    List<SongItem> songs, {
+    int currentIndex = 0,
+    Set<String> autoplayIds = const {},
+  }) {
     _queue
       ..clear()
       ..addAll(songs);
+    _autoplayQueueIds
+      ..clear()
+      ..addAll(autoplayIds);
     _currentIndex = songs.isEmpty ? -1 : currentIndex.clamp(0, songs.length - 1);
     notifyListeners();
   }
@@ -1685,6 +1720,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         playedIds: [selected.first.videoId],
       );
       _shuffle = false;
+      _autoplayQueueIds.clear();
       _queue
         ..clear()
         ..addAll(selected);
@@ -2072,6 +2108,19 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   List<SongItem> get queue => List.unmodifiable(_queue);
   int get currentIndex => _currentIndex;
+
+  /// Whether [song] was appended to the queue by AutoPlay.
+  bool isAutoplayQueueItem(SongItem song) =>
+      _autoplayQueueIds.contains(song.videoId);
+
+  /// How many upcoming tracks AutoPlay has queued.
+  int get autoplayQueuedCount => _queue
+      .asMap()
+      .entries
+      .where(
+        (e) => e.key > _currentIndex && _autoplayQueueIds.contains(e.value.videoId),
+      )
+      .length;
   SongItem? get currentSong =>
       (_currentIndex >= 0 && _currentIndex < _queue.length)
           ? _queue[_currentIndex]
@@ -2962,6 +3011,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     endAiDj();
     _cancelSleepTimerForManualAction();
     if (newQueue != null && newQueue.isNotEmpty) {
+      _autoplayQueueIds.clear();
       _queue
         ..clear()
         ..addAll(newQueue);
@@ -2972,6 +3022,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
       if (existingIdx >= 0) {
         _currentIndex = existingIdx;
       } else {
+        _autoplayQueueIds.clear();
         _queue
           ..clear()
           ..add(song);
@@ -3002,6 +3053,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     } else {
       _currentIndex = startIndex.clamp(0, list.length - 1);
     }
+    _autoplayQueueIds.clear();
     _queue
       ..clear()
       ..addAll(list);
@@ -3012,6 +3064,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   Future<void> startRadio(SongItem song) async {
     endAiDj();
     _cancelSleepTimerForManualAction();
+    _autoplayQueueIds.clear();
     _queue
       ..clear()
       ..add(song);
@@ -3039,6 +3092,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
       final fresh = tracks.where((t) => !existingIds.contains(t.videoId)).toList();
       if (fresh.isNotEmpty) {
         _queue.addAll(fresh);
+        _autoplayQueueIds.addAll(fresh.map((t) => t.videoId));
         notifyListeners();
         _syncQueueToHandler();
         _syncBackgroundNotification();
@@ -3868,6 +3922,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     }
     final insertPos = (_currentIndex + 1).clamp(0, _queue.length);
     _queue.insert(insertPos, song);
+    _autoplayQueueIds.remove(song.videoId);
     notifyListeners();
     _syncQueueToHandler();
     _syncBackgroundNotification();
@@ -3880,6 +3935,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
       return;
     }
     _queue.add(song);
+    _autoplayQueueIds.remove(song.videoId);
     notifyListeners();
     _syncQueueToHandler();
     _syncBackgroundNotification();
@@ -3890,6 +3946,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   void removeFromQueue(int index) {
     if (index < 0 || index >= _queue.length || index == _currentIndex) return;
+    _autoplayQueueIds.remove(_queue[index].videoId);
     _queue.removeAt(index);
     if (index < _currentIndex) _currentIndex--;
     notifyListeners();
@@ -3912,6 +3969,53 @@ class DwaniPlayerProvider extends ChangeNotifier {
     }
     notifyListeners();
     _syncQueueToHandler();
+  }
+
+  /// Bulk-remove queue positions (queue multi-select). The current
+  /// track is never removed. Returns how many were removed.
+  int removeQueueItems(Set<int> indexes) {
+    final targets = indexes
+        .where((i) => i >= 0 && i < _queue.length && i != _currentIndex)
+        .toList()
+      ..sort((a, b) => b.compareTo(a));
+    if (targets.isEmpty) return 0;
+    var removedBeforeCurrent = 0;
+    for (final i in targets) {
+      if (i < _currentIndex) removedBeforeCurrent++;
+      _autoplayQueueIds.remove(_queue[i].videoId);
+      _queue.removeAt(i);
+    }
+    _currentIndex -= removedBeforeCurrent;
+    notifyListeners();
+    _syncQueueToHandler();
+    _syncBackgroundNotification();
+    return targets.length;
+  }
+
+  /// Move the selected queue positions to play right after the
+  /// current track, preserving their relative order. The current
+  /// track itself is ignored. Returns how many were moved.
+  int moveQueueItemsToPlayNext(Set<int> indexes) {
+    final sorted = indexes
+        .where((i) => i >= 0 && i < _queue.length && i != _currentIndex)
+        .toList()
+      ..sort();
+    if (sorted.isEmpty || _currentIndex < 0) return 0;
+    final currentId = currentSong?.videoId;
+    final moved = [for (final i in sorted) _queue[i]];
+    for (final i in sorted.reversed) {
+      _queue.removeAt(i);
+    }
+    if (currentId != null) {
+      _currentIndex = _queue.indexWhere((s) => s.videoId == currentId);
+    }
+    final insertPos = (_currentIndex + 1).clamp(0, _queue.length);
+    _queue.insertAll(insertPos, moved);
+    notifyListeners();
+    _syncQueueToHandler();
+    _syncBackgroundNotification();
+    unawaited(_prewarmNextTrack(_trackMetadataGen));
+    return moved.length;
   }
 
   /// Arms a duration sleep timer, or cancels any sleep timer when

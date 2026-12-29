@@ -18,6 +18,7 @@ import '../theme/dwani_theme.dart';
 import '../widgets/animated_cover_artwork.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/marquee_text.dart';
+import '../widgets/queue_sheet.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
 
@@ -2008,7 +2009,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           );
         }
 
-        return ReorderableListView.builder(
+        return Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(10, 8, 10, 4),
+              child: QueueAutoPlayRow(compact: true),
+            ),
+            Expanded(
+              child: ReorderableListView.builder(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 14),
           buildDefaultDragHandles: false,
           itemCount: p.queue.length,
@@ -2083,19 +2091,36 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                s.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: isCurr
-                                      ? accent
-                                      : Colors.white.withValues(alpha: 0.94),
-                                  fontSize: 13.5,
-                                  fontWeight: isCurr
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                ),
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      s.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: isCurr
+                                            ? accent
+                                            : Colors.white
+                                                .withValues(alpha: 0.94),
+                                        fontSize: 13.5,
+                                        fontWeight: isCurr
+                                            ? FontWeight.w800
+                                            : FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  if (!isCurr &&
+                                      p.isAutoplayQueueItem(s)) ...[
+                                    const SizedBox(width: 6),
+                                    Icon(
+                                      Icons.all_inclusive_rounded,
+                                      size: 14,
+                                      color:
+                                          accent.withValues(alpha: 0.85),
+                                    ),
+                                  ],
+                                ],
                               ),
                               const SizedBox(height: 2),
                               Text(
@@ -2154,6 +2179,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               ),
             );
           },
+              ),
+            ),
+          ],
         );
       },
     );
@@ -3365,90 +3393,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           minChildSize: 0.4,
           maxChildSize: 0.92,
           expand: false,
-          builder: (_, scrollController) {
-            return Consumer<DwaniPlayerProvider>(
-              builder: (_, p, _) => Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
-                    child: Row(
-                      children: [
-                        Text(
-                          'Up Next (${p.queue.length})',
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w800),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: ReorderableListView.builder(
-                      scrollController: scrollController,
-                      buildDefaultDragHandles: false,
-                      itemCount: p.queue.length,
-                      onReorderItem: p.reorderQueue,
-                      itemBuilder: (_, idx) {
-                        final s = p.queue[idx];
-                        final isCurr = idx == p.currentIndex;
-                        return ReorderableDelayedDragStartListener(
-                          key: ValueKey('${s.videoId}_$idx'),
-                          index: idx,
-                          child: ListTile(
-                            selected: isCurr,
-                            leading: ArtworkImage(
-                              url: s.thumbnailUrl,
-                              size: 46,
-                              borderRadius: 8,
-                            ),
-                            title: Text(
-                              s.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontWeight:
-                                    isCurr ? FontWeight.w800 : FontWeight.w600,
-                                color: isCurr ? DwaniColors.seed : null,
-                              ),
-                            ),
-                            subtitle: Text(
-                              s.artistText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (!isCurr)
-                                  IconButton(
-                                    icon: const Icon(Icons.close_rounded,
-                                        size: 18),
-                                    onPressed: () => p.removeFromQueue(idx),
-                                  ),
-                                ReorderableDragStartListener(
-                                  index: idx,
-                                  child: const Padding(
-                                    padding: EdgeInsets.all(6),
-                                    child: Icon(Icons.drag_handle_rounded),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            onTap: () => p.isDjActive
-                                ? p.jumpToQueueIndex(idx)
-                                : p.playCollection(p.queue,
-                                    startIndex: idx),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
+          builder: (_, scrollController) =>
+              QueueSheetContent(scrollController: scrollController),
         );
       },
     );
