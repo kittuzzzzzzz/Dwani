@@ -7,6 +7,7 @@ import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../services/app_update_service.dart';
 import '../services/download_service.dart';
+import '../services/home_layout.dart';
 import '../services/home_widget_service.dart';
 import '../services/lyrics_romanizer.dart';
 import '../services/lyrics_service.dart';
@@ -881,6 +882,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Widget',
       'Widgets',
       'Home Screen',
+      'Home Style',
+      'YouTube Music style',
+      'Quick picks',
     ]);
     final showStorage = _matchesQuery([
       'Storage',
@@ -1667,6 +1671,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(
                                 isDark: isDark,
+                                title: 'Home Style',
+                                subtitle: settings.homeStyle.description,
+                                trailingValue: settings.homeStyle.label,
+                                showChevron: true,
+                                onTap: () => _showHomeStyleSheet(
+                                  context,
+                                  settings,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
                                 title: 'Animated Cover Art',
                                 subtitle:
                                     'Play looping motion sleeves from Apple Music, BetterLyrics & iTunes Video.',
@@ -2365,6 +2381,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ],
+        ),
+      ),
+    );
+  }
+
+  void _showHomeStyleSheet(
+    BuildContext context,
+    DwaniSettingsProvider settings,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 18, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Home Style',
+                    style:
+                        TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              ),
+            ),
+            for (final style in HomeStyle.values)
+              ListTile(
+                title: Text(style.label),
+                subtitle: Text(style.description),
+                trailing: settings.homeStyle == style
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () {
+                  settings.setHomeStyle(style);
+                  Navigator.of(ctx).pop();
+                },
+              ),
+            const SizedBox(height: 12),
+          ],
         ),
       ),
     );

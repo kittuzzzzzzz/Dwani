@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
+import '../services/ai_dj.dart';
 import '../services/app_update_service.dart';
+import '../services/home_layout.dart';
 import '../services/ytmusic_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/app_update_sheet.dart';
@@ -35,6 +37,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool? _lastSignedIn;
   bool? _lastOffline;
   bool _dismissedSignInBanner = false;
+  bool _devotionalChipSelected = false;
 
   @override
   void didChangeDependencies() {
@@ -156,6 +159,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final glass = DwaniGlassTheme.of(context);
     final isDark = glass.isDark;
     final country = context.watch<DwaniSettingsProvider>().countryCode;
+    final isYtmStyle =
+        context.watch<DwaniSettingsProvider>().homeStyle ==
+            HomeStyle.youtubeMusic;
     final library = context.watch<DwaniLibraryProvider>();
     final auth = context.watch<DwaniAuthProvider>();
     final firstName = auth.isSignedIn && (auth.account?.name.trim().isNotEmpty ?? false)
@@ -342,20 +348,43 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                    itemCount: YtMusicService.homeMoodChips.length,
+                    itemCount: YtMusicService.homeMoodChips.length +
+                        (isYtmStyle ? 1 : 0),
                     separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (context, idx) {
-                      final chip = YtMusicService.homeMoodChips[idx];
+                      final isDevotional =
+                          idx >= YtMusicService.homeMoodChips.length;
+                      final label = isDevotional
+                          ? HomeLayoutLogic.devotionalChipLabel
+                          : YtMusicService.homeMoodChips[idx].label;
                       return AuroraGlassPill(
-                        label: chip.label,
-                        selected: _selectedMoodIdx == idx,
+                        label: label,
+                        selected: isDevotional
+                            ? _devotionalChipSelected
+                            : (!_devotionalChipSelected &&
+                                _selectedMoodIdx == idx),
                         inactiveBorderColor: isCyber
                             ? cyberPillColors[idx % cyberPillColors.length]
                                 .withValues(alpha: 0.65)
                             : null,
                         onTap: () {
-                          if (_selectedMoodIdx == idx) return;
-                          setState(() => _selectedMoodIdx = idx);
+                          if (isDevotional) {
+                            // No known YTM mood params for devotional;
+                            // start an AI DJ devotional session instead.
+                            setState(() => _devotionalChipSelected = true);
+                            context
+                                .read<DwaniPlayerProvider>()
+                                .startAiDj(mood: DjMood.devotional);
+                            return;
+                          }
+                          if (!_devotionalChipSelected &&
+                              _selectedMoodIdx == idx) {
+                            return;
+                          }
+                          setState(() {
+                            _devotionalChipSelected = false;
+                            _selectedMoodIdx = idx;
+                          });
                           _loadHome();
                         },
                       );
@@ -564,7 +593,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   },
                 ),
               ),
-                if (_selectedMoodIdx == 0 &&
+                if (!isYtmStyle &&
+                    _selectedMoodIdx == 0 &&
                     !(maybeWatchSmartDownloads(context)?.isOffline ?? false))
                   const SliverToBoxAdapter(
                     child: HomePlaylistsSection(),
@@ -580,6 +610,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   )
+                else if (_isLoading && isYtmStyle)
+                  const SliverToBoxAdapter(child: _HomeLoadingSkeleton())
                 else if (_isLoading)
                   SliverFillRemaining(
                     hasScrollBody: false,
@@ -630,12 +662,63 @@ class _HomeScreenState extends State<HomeScreen> {
                 else ...[
                   SliverList(
                     delegate: SliverChildListDelegate([
+                      if (isYtmStyle) ...[
+                        Builder(builder: (context) {
+                          final quickPicks = HomeLayoutLogic.buildQuickPicks(
+                            feedSections: _feed?.sections ?? const [],
+                            history: library.history,
+                            liked: library.likedSongs,
+                          );
+                          if (quickPicks.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return QuickPicksSection(
+                            section: HomeSection(
+                              title: 'Quick picks',
+                              subtitle: 'START RADIO FROM A SONG',
+                              songs: quickPicks,
+                              isQuickPicks: true,
+                            ),
+                          );
+                        }),
+                        if (_selectedMoodIdx == 0 &&
+                            library.history.isNotEmpty)
+                          HomeCarouselSection(
+                            section: HomeSection(
+                              title: 'Listen again',
+                              songs: library.history.take(15).toList(),
+                            ),
+                          ),
+                        if ((_feed?.sections.isEmpty ?? true) &&
+                            library.history.isEmpty &&
+                            library.likedSongs.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(24, 32, 24, 8),
+                            child: Column(
+                              children: [
+                                Icon(Icons.library_music_outlined,
+                                    size: 44, color: glass.subtleText),
+                                const SizedBox(height: 10),
+                                const Text('Nothing here yet',
+                                    style:
+                                        TextStyle(fontWeight: FontWeight.w700)),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Pull to refresh, or play a song and your '
+                                  'Quick picks and Listen again will fill up.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: glass.subtleText),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                       for (int i = 0;
                           i < (_feed?.sections.length ?? 0);
                           i++) ...[
-                        if (_feed!.sections[i].isQuickPicks)
+                        if (_feed!.sections[i].isQuickPicks && !isYtmStyle)
                           QuickPicksSection(section: _feed!.sections[i])
-                        else
+                        else if (!_feed!.sections[i].isQuickPicks)
                           HomeCarouselSection(section: _feed!.sections[i]),
                         if (i == 0 &&
                             _selectedMoodIdx == 0 &&
@@ -697,7 +780,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             cards: auth.ytmArtists,
                           ),
                         ),
-                      if (_selectedMoodIdx == 0 && library.history.isNotEmpty)
+                      if (!isYtmStyle &&
+                          _selectedMoodIdx == 0 &&
+                          library.history.isNotEmpty)
                         HomeCarouselSection(
                           section: HomeSection(
                             title: 'Recently Played',
@@ -987,6 +1072,72 @@ class _OfflineDownloadsSection extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// YTM-style loading skeleton: chip row + quick-pick rows + shelf cards,
+/// gently pulsing. Shown only in YouTube Music home style.
+class _HomeLoadingSkeleton extends StatefulWidget {
+  const _HomeLoadingSkeleton();
+
+  @override
+  State<_HomeLoadingSkeleton> createState() => _HomeLoadingSkeletonState();
+}
+
+class _HomeLoadingSkeletonState extends State<_HomeLoadingSkeleton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = DwaniGlassTheme.of(context);
+    Widget box(double w, double h, {double r = 10}) => Container(
+          width: w,
+          height: h,
+          decoration: BoxDecoration(
+            color: glass.glassControlFill,
+            borderRadius: BorderRadius.circular(r),
+          ),
+        );
+    return FadeTransition(
+      opacity: Tween<double>(begin: 0.45, end: 1).animate(_pulse),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            box(140, 20),
+            const SizedBox(height: 14),
+            for (int r = 0; r < 3; r++) ...[
+              Row(children: [
+                Expanded(child: box(double.infinity, 62, r: 14)),
+                const SizedBox(width: 10),
+                Expanded(child: box(double.infinity, 62, r: 14)),
+              ]),
+              const SizedBox(height: 8),
+            ],
+            const SizedBox(height: 18),
+            box(160, 20),
+            const SizedBox(height: 14),
+            Row(children: [
+              for (int i = 0; i < 3; i++) ...[
+                box(132, 150, r: 14),
+                if (i < 2) const SizedBox(width: 12),
+              ],
+            ]),
+          ],
+        ),
       ),
     );
   }

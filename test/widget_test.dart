@@ -1784,7 +1784,7 @@ void main() {
 
   testWidgets('HomeScreen displays Playlists section at top of feed',
       (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'dwani_home_style': 'spotune'});
     final settings = DwaniSettingsProvider();
     final library = DwaniLibraryProvider();
     final auth = DwaniAuthProvider();
@@ -3141,19 +3141,19 @@ void main() {
     expect(find.text('All'), findsOneWidget);
     expect(find.text('Relax'), findsOneWidget);
 
-    expect(find.text('Quick Picks'), findsOneWidget);
+    expect(find.text('Quick picks'), findsOneWidget);
     expect(find.text('Midnight Drift'), findsOneWidget);
     expect(find.text('Neon Pulse'), findsOneWidget);
     expect(find.text('Velvet Echo'), findsOneWidget);
 
     final outerScrollable = find.byType(Scrollable).first;
     await tester.scrollUntilVisible(
-      find.text('Recently Played'),
+      find.text('Listen again'),
       180,
       scrollable: outerScrollable,
     );
-    expect(find.text('Recently Played'), findsOneWidget);
-    expect(find.text('Echoes of You'), findsOneWidget);
+    expect(find.text('Listen again'), findsOneWidget);
+    expect(find.text('Echoes of You'), findsWidgets);
 
     await tester.scrollUntilVisible(
       find.text('Top Mixes for You'),
@@ -3171,7 +3171,7 @@ void main() {
     );
     await tester.tap(find.text('Relax'));
     await tester.pumpAndSettle();
-    expect(find.text('Recently Played'), findsNothing);
+    expect(find.text('Listen again'), findsNothing);
     await tester.scrollUntilVisible(
       find.text('Relax Playlists'),
       180,

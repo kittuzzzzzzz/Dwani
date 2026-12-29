@@ -20,6 +20,7 @@ import '../services/audio_visualizer_service.dart';
 import '../services/background_playback_service.dart';
 import '../services/download_service.dart';
 import '../services/dwani_audio_handler.dart';
+import '../services/home_layout.dart';
 import '../services/home_widget_service.dart';
 import '../services/jiosaavn_service.dart';
 import '../services/lossless_module_service.dart';
@@ -43,6 +44,7 @@ enum DwaniRepeatMode { off, all, one }
 
 class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyTheme = 'dwani_theme_mode';
+  static const _keyHomeStyle = 'dwani_home_style';
   static const _keyPlayerTheme = 'dwani_player_theme';
   static const _keyCountry = 'dwani_country_code';
   static const _keyAudioQuality = 'dwani_audio_quality';
@@ -78,6 +80,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
       MethodChannel('com.music.dwani.dwani_music/liquid_glass');
 
   DwaniThemeMode _themeMode = DwaniThemeMode.arcticBlue;
+  HomeStyle _homeStyle = HomeStyle.youtubeMusic;
   DwaniPlayerThemeMode _playerTheme = DwaniPlayerThemeMode.auroraGlass;
   String _countryCode = 'IN';
 
@@ -120,6 +123,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   AudioPipelineConfig _audioPipeline = AudioPipelineConfig.defaults;
 
   DwaniThemeMode get themeMode => _themeMode;
+  HomeStyle get homeStyle => _homeStyle;
   DwaniPlayerThemeMode get playerTheme => _playerTheme;
   String get countryCode => _countryCode;
 
@@ -192,6 +196,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
         orElse: () => DwaniPlayerThemeMode.auroraGlass,
       );
     }
+    _homeStyle = HomeStyle.fromName(prefs.getString(_keyHomeStyle));
     _countryCode = prefs.getString(_keyCountry) ?? 'IN';
 
     final qualityStr = prefs.getString(_keyAudioQuality);
@@ -400,6 +405,13 @@ class DwaniSettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyTheme, mode.name);
+  }
+
+  Future<void> setHomeStyle(HomeStyle style) async {
+    _homeStyle = style;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyHomeStyle, style.name);
   }
 
   Future<void> setPlayerTheme(DwaniPlayerThemeMode mode) async {

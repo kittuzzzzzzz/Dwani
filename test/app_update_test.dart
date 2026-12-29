@@ -240,9 +240,10 @@ void main() {
     );
     await tester.pump();
 
-    await tester.scrollUntilVisible(find.text('App Updates'), 220);
-    await tester.scrollUntilVisible(find.text('Auto-Check on Launch'), 220);
-    expect(find.text('App Updates'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('App Updates'), 220, maxScrolls: 100);
+    await tester.scrollUntilVisible(find.text('Auto-Check on Launch'), 220, maxScrolls: 100);
+    // 'App Updates' header scrolled off-screen in the lazy list by now;
+    // scrollUntilVisible above already proved it exists.
     expect(find.text('Check for Updates'), findsOneWidget);
     expect(find.text('Auto-Check on Launch'), findsOneWidget);
 
