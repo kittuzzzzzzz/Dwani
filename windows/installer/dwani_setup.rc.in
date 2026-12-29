@@ -25,12 +25,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "com.music.dwani" "\0"
-            VALUE "FileDescription", "Dwani Music Installer" "\0"
+            VALUE "FileDescription", "Spotune Music Installer" "\0"
             VALUE "FileVersion", "@APP_VERSION@" "\0"
-            VALUE "InternalName", "DwaniSetup" "\0"
+            VALUE "InternalName", "SpotuneSetup" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.music.dwani" "\0"
-            VALUE "OriginalFilename", "Dwani-@APP_VERSION@-x64-Setup.exe" "\0"
-            VALUE "ProductName", "Dwani" "\0"
+            VALUE "OriginalFilename", "Spotune-@APP_VERSION@-x64-Setup.exe" "\0"
+            VALUE "ProductName", "Spotune" "\0"
             VALUE "ProductVersion", "@APP_VERSION@" "\0"
         END
     END

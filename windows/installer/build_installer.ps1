@@ -18,7 +18,7 @@ $AppVersion = $VersionLine.Matches[0].Groups[1].Value
 $BuildNumber = if ($VersionLine.Matches[0].Groups[2].Success) { $VersionLine.Matches[0].Groups[2].Value } else { "1" }
 
 if (-not $SkipBuild) {
-    Write-Host "Building Dwani Windows Release ($AppVersion+$BuildNumber)..."
+    Write-Host "Building Spotune Windows Release ($AppVersion+$BuildNumber)..."
     Push-Location $RepoRoot
     try {
         & flutter build windows --release
@@ -65,18 +65,18 @@ if ($LASTEXITCODE -ne 0) {
     throw "CMake configure failed."
 }
 
-Write-Host "Compiling Dwani-$AppVersion-x64-Setup.exe..."
+Write-Host "Compiling Spotune-$AppVersion-x64-Setup.exe..."
 & $CmakeExe --build $CmakeBuildDir --config Release
 if ($LASTEXITCODE -ne 0) {
     throw "CMake build failed."
 }
 
-$BuiltExe = Join-Path $CmakeBuildDir "Release\Dwani-$AppVersion-x64-Setup.exe"
+$BuiltExe = Join-Path $CmakeBuildDir "Release\Spotune-$AppVersion-x64-Setup.exe"
 if (-not (Test-Path $BuiltExe)) {
     throw "Expected installer executable not found at $BuiltExe"
 }
 
-$FinalExe = Join-Path $InstallerRoot "Dwani-$AppVersion-x64-Setup.exe"
+$FinalExe = Join-Path $InstallerRoot "Spotune-$AppVersion-x64-Setup.exe"
 Copy-Item -Path $BuiltExe -Destination $FinalExe -Force
 
 $SizeMb = [Math]::Round((Get-Item $FinalExe).Length / 1MB, 2)

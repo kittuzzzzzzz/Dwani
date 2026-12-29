@@ -1,8 +1,8 @@
-; Inno Setup Script for Dwani (optional alternative when ISCC.exe is available)
+; Inno Setup Script for Spotune (optional alternative when ISCC.exe is available)
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
-#define MyAppName "Dwani"
+#define MyAppName "Spotune"
 #define MyAppPublisher "com.music.dwani"
 #define MyAppExeName "dwani_music.exe"
 
@@ -16,7 +16,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\..\build\windows\installer
-OutputBaseFilename=Dwani-{#MyAppVersion}-x64-Setup
+OutputBaseFilename=Spotune-{#MyAppVersion}-x64-Setup
 SetupIconFile=..\runner\resources\app_icon.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
