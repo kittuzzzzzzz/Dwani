@@ -3379,6 +3379,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
     List<SongItem> songs, {
     int startIndex = 0,
     bool shuffled = false,
+
+    /// Start the first track at this offset (Listen Together guests
+    /// joining at the host's position).
+    Duration startPosition = Duration.zero,
+
+    /// False loads the queue paused at [startPosition] (joining a
+    /// host who is paused).
+    bool autoPlay = true,
   }) async {
     if (songs.isEmpty) return;
     endAiDj();
@@ -3397,7 +3405,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
       ..clear()
       ..addAll(list);
     _syncQueueToHandler();
-    await _startCurrentTrack();
+    await _startCurrentTrack(
+      resumePosition: shuffled ? Duration.zero : startPosition,
+      autoPlay: autoPlay,
+    );
   }
 
   Future<void> startRadio(SongItem song) async {
@@ -4041,13 +4052,15 @@ class DwaniPlayerProvider extends ChangeNotifier {
     bool isCrossfade = false,
     Set<String> excludeClients = const {},
     Duration resumePosition = Duration.zero,
+    bool autoPlay = true,
   }) async {
     final song = currentSong;
     if (song == null) return;
 
     // Starting a track is an explicit play intent; pause/stop during the
     // load clear this again and are honoured before play() below.
-    _wantsPlayback = true;
+    // Listen Together guests joining a paused host pass autoPlay: false.
+    _wantsPlayback = autoPlay;
     if (!isCrossfade) {
       _cancelCrossfade(stopOutgoing: true);
       _outgoingLoudnessDb = null;
@@ -4160,6 +4173,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
           unawaited(_audioSession?.setActive(true));
           await _justPlayer!.setAudioSource(ja.AudioSource.file(offlinePath));
           if (_disposed || gen != _loadGeneration) return;
+          if (resumePosition > Duration.zero) {
+            try {
+              await _justPlayer!.seek(resumePosition);
+            } catch (_) {}
+            if (_disposed || gen != _loadGeneration) return;
+          }
           _inStreamSetup = false;
           _isLoading = false;
           notifyListeners();
@@ -4184,6 +4203,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
         } else {
           await _fallbackPlayer!.setSource(DeviceFileSource(offlinePath));
           if (_disposed || gen != _loadGeneration) return;
+          if (resumePosition > Duration.zero) {
+            try {
+              await _fallbackPlayer!.seek(resumePosition);
+            } catch (_) {}
+            if (_disposed || gen != _loadGeneration) return;
+          }
           if (_honourPauseIntent()) return;
           await _fallbackPlayer!.resume();
           if (_disposed || gen != _loadGeneration) return;
@@ -4388,13 +4413,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
           ),
         );
         if (_disposed || gen != _loadGeneration) return;
-        if (_honourPauseIntent()) return;
         if (resumePosition > Duration.zero) {
           try {
             await _fallbackPlayer!.seek(resumePosition);
           } catch (_) {}
           if (_disposed || gen != _loadGeneration) return;
         }
+        if (_honourPauseIntent()) return;
         await _fallbackPlayer!.resume();
         if (_disposed || gen != _loadGeneration) return;
         _isLoading = false;

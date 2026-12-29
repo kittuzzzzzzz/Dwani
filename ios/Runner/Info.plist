@@ -28,6 +28,10 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Spotune uses the camera only to scan a Listen Together QR code.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Spotune uses your local network only for same-Wi-Fi Listen Together sync.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>

@@ -9,6 +9,7 @@ import '../widgets/aurora_glass.dart';
 import '../widgets/offline_banner.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
+import 'listen_together_screen.dart';
 import 'listening_stats_screen.dart';
 import 'playlist_import_screen.dart';
 import 'jiosaavn_screen.dart';
@@ -79,6 +80,29 @@ class LibraryScreen extends StatelessWidget {
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
                   const OfflineBanner(),
+                  AuroraGlassCard(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    child: ListTile(
+                      leading: Icon(
+                        Icons.group_rounded,
+                        color: glass.accentPrimary,
+                      ),
+                      title: const Text(
+                        'Listen Together',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: const Text(
+                        'Share your queue with a code/QR, join a friend, '
+                        'or sync on the same Wi-Fi.',
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const ListenTogetherScreen(),
+                        ),
+                      ),
+                    ),
+                  ),
                   // YouTube Music Account Sync Card
                   if (!auth.isSignedIn)
                     AuroraGlassCard(

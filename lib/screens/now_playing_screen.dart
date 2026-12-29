@@ -22,6 +22,7 @@ import '../widgets/queue_sheet.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
 import 'karaoke_screen.dart';
+import 'listen_together_screen.dart';
 import 'live_radio_screen.dart' show LiveBadge;
 
 class NowPlayingScreen extends StatefulWidget {
@@ -3652,6 +3653,22 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   },
                 ),
               ],
+              if (!player.isLiveRadio)
+                ListTile(
+                  leading: const Icon(Icons.group_rounded),
+                  title: const Text('Listen Together'),
+                  subtitle: const Text(
+                    'Share this queue with a code or QR',
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ListenTogetherScreen(),
+                      ),
+                    );
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.queue_music_rounded),
                 title: Text('Queue ($queueLength)'),

@@ -8,6 +8,7 @@ import 'package:dwani_music/providers/live_radio_provider.dart';
 import 'package:dwani_music/screens/main_shell.dart';
 import 'package:dwani_music/services/app_update_service.dart';
 import 'package:dwani_music/services/dwani_audio_handler.dart';
+import 'package:dwani_music/services/listen_together_lan.dart';
 import 'package:dwani_music/services/lossless_module_service.dart';
 import 'package:dwani_music/services/ytmusic_service.dart';
 import 'package:dwani_music/theme/dwani_theme.dart';
@@ -107,6 +108,7 @@ class DwaniApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: liveRadio!)
         else
           ChangeNotifierProvider(create: (_) => DwaniLiveRadioProvider()),
+        ChangeNotifierProvider.value(value: ListenTogetherLan.instance),
         ChangeNotifierProvider(
           create: (_) => DwaniPlayerProvider(
             library: library,
