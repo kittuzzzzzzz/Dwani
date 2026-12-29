@@ -66,6 +66,9 @@ class SpotifyPlaylistItem {
   final String name;
   final String description;
   final String ownerName;
+  final String ownerId;
+  final bool isPublic;
+  final bool collaborative;
   final int trackCount;
   final String imageUrl;
 
@@ -75,6 +78,9 @@ class SpotifyPlaylistItem {
     required this.name,
     this.description = '',
     this.ownerName = '',
+    this.ownerId = '',
+    this.isPublic = false,
+    this.collaborative = false,
     this.trackCount = 0,
     this.imageUrl = '',
   });
@@ -92,6 +98,9 @@ class SpotifyPlaylistItem {
       name: json['name'] as String? ?? 'Untitled Playlist',
       description: json['description'] as String? ?? '',
       ownerName: owner?['display_name'] as String? ?? '',
+      ownerId: owner?['id'] as String? ?? '',
+      isPublic: json['public'] as bool? ?? false,
+      collaborative: json['collaborative'] as bool? ?? false,
       trackCount: (tracks?['total'] as num?)?.toInt() ?? 0,
       imageUrl: imageUrl,
     );
@@ -159,10 +168,15 @@ class SpotifyTokenSet {
   final String? refreshToken;
   final int expiresAtMs;
 
+  /// Scopes Spotify granted, from the token response `scope` field.
+  /// Empty when unknown (older stored sessions / pasted tokens).
+  final List<String> scopes;
+
   const SpotifyTokenSet({
     required this.accessToken,
     this.refreshToken,
     this.expiresAtMs = 0,
+    this.scopes = const [],
   });
 
   bool get isExpiredOrNearExpiry =>
@@ -179,6 +193,65 @@ class SpotifyAuthExpiredException implements Exception {
 
   @override
   String toString() => message;
+}
+
+enum SpotifyApiErrorKind {
+  /// Development Mode app and this account is not on the allowlist
+  /// (User Management in the Spotify Developer Dashboard).
+  notAllowlisted,
+
+  /// Playlist contents are only returned for playlists the user owns
+  /// or collaborates on (Spotify/editorial and other people's
+  /// playlists are metadata-only since the Feb 2026 API changes).
+  playlistContentsRestricted,
+
+  /// Token was granted without a scope this endpoint needs.
+  insufficientScope,
+
+  /// Playlist is private, deleted, or the link/id is wrong.
+  privateOrNotFound,
+
+  rateLimited,
+  other,
+}
+
+class SpotifyApiException implements Exception {
+  final SpotifyApiErrorKind kind;
+  final int statusCode;
+
+  /// Sanitized endpoint path (no query, no token) for debug logs.
+  final String endpoint;
+  final String spotifyMessage;
+  final String userMessage;
+
+  const SpotifyApiException({
+    required this.kind,
+    required this.statusCode,
+    required this.endpoint,
+    this.spotifyMessage = '',
+    required this.userMessage,
+  });
+
+  bool get needsReconnect =>
+      kind == SpotifyApiErrorKind.insufficientScope;
+
+  @override
+  String toString() => userMessage;
+}
+
+/// User-facing message for any Spotify failure. Never leaks a raw
+/// "Exception: ..." string into the UI.
+String spotifyFriendlyError(Object error) {
+  if (error is SpotifyApiException) return error.userMessage;
+  if (error is SpotifyAuthExpiredException) return error.message;
+  final msg = error.toString().replaceFirst('Exception: ', '').trim();
+  if (msg.contains('SocketException') ||
+      msg.contains('Failed host lookup') ||
+      msg.contains('TimeoutException') ||
+      msg.contains('timed out')) {
+    return 'Network problem. Check your connection and try again.';
+  }
+  return msg.isEmpty ? 'Spotify request failed. Please try again.' : msg;
 }
 
 class SpotifyService {
@@ -402,6 +475,7 @@ class SpotifyService {
           ? parsed.refreshToken
           : refreshToken.trim(),
       expiresAtMs: parsed.expiresAtMs,
+      scopes: parsed.scopes,
     );
   }
 
@@ -415,11 +489,15 @@ class SpotifyService {
     final expiresInSec = (json['expires_in'] as num?)?.toInt() ?? 3600;
     final expiresAtMs =
         DateTime.now().millisecondsSinceEpoch + expiresInSec * 1000;
+    final scopeRaw = (json['scope'] as String?)?.trim() ?? '';
     return SpotifyTokenSet(
       accessToken: accessToken,
       refreshToken:
           (refreshToken != null && refreshToken.isNotEmpty) ? refreshToken : null,
       expiresAtMs: expiresAtMs,
+      scopes: scopeRaw.isEmpty
+          ? const []
+          : scopeRaw.split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList(),
     );
   }
 
@@ -456,15 +534,133 @@ class SpotifyService {
     if (resp.statusCode == 401) {
       throw const SpotifyAuthExpiredException();
     }
-    if (resp.statusCode == 403) {
-      throw Exception(
-        'Spotify API denied access (403). Make sure your Spotify account is added under User Management in your Spotify Developer Dashboard.',
-      );
-    }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw Exception('Spotify Web API error ${resp.statusCode}');
+      throw _apiException(resp.statusCode, uri.path, resp.body);
     }
     return jsonDecode(resp.body) as Map<String, dynamic>;
+  }
+
+  /// Classify a Spotify error body into a cause the user can act on.
+  /// Spotify returns {"error": {"status": 403, "message": "..."}}.
+  @visibleForTesting
+  static SpotifyApiException classifyApiError(
+    int statusCode,
+    String endpoint,
+    String body,
+  ) {
+    var message = '';
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map && decoded['error'] is Map) {
+        message =
+            ((decoded['error'] as Map)['message'] as String? ?? '').trim();
+      } else if (decoded is Map) {
+        message = (decoded['error_description'] as String? ??
+                decoded['error'] as String? ??
+                '')
+            .trim();
+      }
+    } catch (_) {}
+    final lower = message.toLowerCase();
+    final isPlaylistItems = RegExp(r'/playlists/[^/]+/items$')
+        .hasMatch(endpoint);
+    final isPlaylist = endpoint.contains('/playlists/');
+
+    SpotifyApiException make(SpotifyApiErrorKind kind, String user) =>
+        SpotifyApiException(
+          kind: kind,
+          statusCode: statusCode,
+          endpoint: endpoint,
+          spotifyMessage: message,
+          userMessage: user,
+        );
+
+    if (statusCode == 429) {
+      return make(
+        SpotifyApiErrorKind.rateLimited,
+        'Spotify is rate-limiting requests right now. '
+        'Wait a minute and try again.',
+      );
+    }
+    if (lower.contains('insufficient') && lower.contains('scope') ||
+        lower.contains('scope') && statusCode == 403) {
+      return make(
+        SpotifyApiErrorKind.insufficientScope,
+        'Spotify permission is missing for this. '
+        'Reconnect Spotify in Spotune to grant playlist access.',
+      );
+    }
+    if (lower.contains('not registered') ||
+        lower.contains('user management') ||
+        lower.contains('developer dashboard') ||
+        lower.contains('allowlist') ||
+        lower.contains('not authorized for this app') ||
+        (lower.contains('premium') && statusCode == 403)) {
+      return make(
+        SpotifyApiErrorKind.notAllowlisted,
+        'This Spotify account is not allowed to use this app yet. '
+        'In the Spotify Developer Dashboard, open the app, go to '
+        'User Management, add this account (name + email), '
+        'then reconnect Spotify in Spotune.',
+      );
+    }
+    if (statusCode == 404 && isPlaylist) {
+      return make(
+        SpotifyApiErrorKind.privateOrNotFound,
+        'Spotify playlist not found. It may be private, deleted, '
+        'or the link is wrong.',
+      );
+    }
+    if (statusCode == 403 && isPlaylistItems) {
+      return make(
+        SpotifyApiErrorKind.playlistContentsRestricted,
+        "Spotify won't share this playlist's songs with Spotune. "
+        'Since Spotify\'s 2026 API changes, playlist songs are only '
+        'available for playlists you own or collaborate on — '
+        'Spotify-made and other people\'s playlists are blocked. '
+        'Tip: in Spotify, copy the songs into your own playlist, '
+        'or import from YouTube Music / JioSaavn instead.',
+      );
+    }
+    if (statusCode == 403) {
+      return make(
+        SpotifyApiErrorKind.other,
+        'Spotify denied access to this. If this keeps happening, '
+        'check User Management in the Spotify Developer Dashboard '
+        'and reconnect Spotify in Spotune.',
+      );
+    }
+    return make(
+      SpotifyApiErrorKind.other,
+      'Spotify request failed ($statusCode). Please try again.',
+    );
+  }
+
+  SpotifyApiException _apiException(
+    int statusCode,
+    String endpoint,
+    String body,
+  ) {
+    final error = classifyApiError(statusCode, endpoint, body);
+    // Sanitized debug info only: status, path, kind, Spotify's own
+    // message. Never the token, query string, or headers.
+    debugPrint(
+      '[Spotify] $statusCode $endpoint kind=${error.kind.name} '
+      'message=${error.spotifyMessage}',
+    );
+    return error;
+  }
+
+  /// Parse one playlist-items / saved-tracks row. Feb 2026 shape uses
+  /// `item`; older shape used `track` (which may now be a boolean).
+  static SpotifyTrackItem? parseTrackRow(Object? row) {
+    if (row is! Map<String, dynamic>) return null;
+    final raw = row['item'] ?? row['track'];
+    if (raw is! Map<String, dynamic>) return null;
+    final type = raw['type'] as String?;
+    if (type != null && type.isNotEmpty && type != 'track') return null;
+    if ((raw['name'] as String?)?.isNotEmpty != true) return null;
+    return SpotifyTrackItem.fromWebApi(raw);
   }
 
   Future<SpotifyUserProfile> fetchCurrentUser(String accessToken) async {
@@ -478,7 +674,7 @@ class SpotifyService {
     int maxPages = 4,
   }) async {
     final playlists = <SpotifyPlaylistItem>[];
-    String? nextUrl = '/me/playlists?limit=$limit';
+    String? nextUrl = '/me/playlists?limit=${limit.clamp(1, 50)}';
     for (int page = 0; page < maxPages && nextUrl != null; page++) {
       final json = await _apiGet(nextUrl, accessToken);
       final items = json['items'] as List<dynamic>? ?? const [];
@@ -498,16 +694,13 @@ class SpotifyService {
     int maxPages = 4,
   }) async {
     final tracks = <SpotifyTrackItem>[];
-    String? nextUrl = '/me/tracks?limit=$limit';
+    String? nextUrl = '/me/tracks?limit=${limit.clamp(1, 50)}';
     for (int page = 0; page < maxPages && nextUrl != null; page++) {
       final json = await _apiGet(nextUrl, accessToken);
       final items = json['items'] as List<dynamic>? ?? const [];
       for (final item in items) {
-        if (item is! Map<String, dynamic>) continue;
-        final track = (item['track'] ?? item['item']) as Map<String, dynamic>?;
-        if (track != null && (track['name'] as String?)?.isNotEmpty == true) {
-          tracks.add(SpotifyTrackItem.fromWebApi(track));
-        }
+        final track = parseTrackRow(item);
+        if (track != null) tracks.add(track);
       }
       // Stop pagination rather than follow a `next` URL off
       // https://api.spotify.com with the bearer token attached.
@@ -522,24 +715,54 @@ class SpotifyService {
     int limit = 50,
     int maxPages = 4,
   }) async {
+    final id = playlistId.trim();
     final tracks = <SpotifyTrackItem>[];
+    // Feb 2026: GET /playlists/{id}/tracks was removed for
+    // Development Mode apps and returns 403; /items is the
+    // replacement (rows use `item` instead of `track`).
     String? nextUrl =
-        '/playlists/${Uri.encodeComponent(playlistId.trim())}/tracks?limit=$limit';
-    for (int page = 0; page < maxPages && nextUrl != null; page++) {
-      final json = await _apiGet(nextUrl, accessToken);
-      final items = json['items'] as List<dynamic>? ?? const [];
-      for (final item in items) {
-        if (item is! Map<String, dynamic>) continue;
-        final track = (item['track'] ?? item['item']) as Map<String, dynamic>?;
-        if (track != null && (track['name'] as String?)?.isNotEmpty == true) {
-          tracks.add(SpotifyTrackItem.fromWebApi(track));
+        '/playlists/${Uri.encodeComponent(id)}/items?limit=${limit.clamp(1, 100)}';
+    try {
+      for (int page = 0; page < maxPages && nextUrl != null; page++) {
+        final json = await _apiGet(nextUrl, accessToken);
+        final items = json['items'] as List<dynamic>? ?? const [];
+        for (final item in items) {
+          final track = parseTrackRow(item);
+          if (track != null) tracks.add(track);
         }
+        nextUrl = validatedApiNextUrl(json['next'] as String?);
       }
-      // Stop pagination rather than follow a `next` URL off
-      // https://api.spotify.com with the bearer token attached.
-      nextUrl = validatedApiNextUrl(json['next'] as String?);
+      return tracks;
+    } on SpotifyApiException catch (e) {
+      if (e.kind != SpotifyApiErrorKind.playlistContentsRestricted ||
+          tracks.isNotEmpty) {
+        rethrow;
+      }
+      // Fallback: playlist metadata sometimes embeds the first page
+      // of items for owned/collaborative playlists even when the
+      // items endpoint is restricted. Use it if present; otherwise
+      // surface the clear restricted-playlist message.
+      try {
+        final meta = await _apiGet(
+          '/playlists/${Uri.encodeComponent(id)}',
+          accessToken,
+        );
+        final embedded =
+            ((meta['items'] ?? meta['tracks']) as Map<String, dynamic>?)?['items']
+                as List<dynamic>?;
+        final fallback = <SpotifyTrackItem>[];
+        for (final row in embedded ?? const []) {
+          final track = parseTrackRow(row);
+          if (track != null) fallback.add(track);
+        }
+        if (fallback.isNotEmpty) return fallback;
+      } on SpotifyAuthExpiredException {
+        rethrow;
+      } catch (_) {
+        // Keep the original, clearer error.
+      }
+      rethrow;
     }
-    return tracks;
   }
 
   /// Metadata for one playlist by id (public playlists work with any
@@ -549,23 +772,19 @@ class SpotifyService {
     String playlistId,
   ) async {
     final id = playlistId.trim();
-    if (id.isEmpty) throw Exception('Missing Spotify playlist id');
-    try {
-      final json = await _apiGet(
-        '/playlists/${Uri.encodeComponent(id)}',
-        accessToken,
+    if (id.isEmpty) {
+      throw const SpotifyApiException(
+        kind: SpotifyApiErrorKind.privateOrNotFound,
+        statusCode: 404,
+        endpoint: '/playlists',
+        userMessage: 'Missing Spotify playlist id.',
       );
-      return SpotifyPlaylistItem.fromWebApi(json);
-    } on SpotifyAuthExpiredException {
-      rethrow;
-    } catch (e) {
-      if (e.toString().contains('404')) {
-        throw Exception(
-          'Spotify playlist not found. It may be private or the link is wrong.',
-        );
-      }
-      rethrow;
     }
+    final json = await _apiGet(
+      '/playlists/${Uri.encodeComponent(id)}',
+      accessToken,
+    );
+    return SpotifyPlaylistItem.fromWebApi(json);
   }
 
   Future<List<SpotifyTrackItem>> searchTracks(
@@ -576,7 +795,7 @@ class SpotifyService {
     final q = Uri.encodeQueryComponent(query.trim());
     if (q.isEmpty) return const [];
     final json = await _apiGet(
-      '/search?q=$q&type=track&limit=$limit',
+      '/search?q=$q&type=track&limit=${limit.clamp(1, 10)}',
       accessToken,
     );
     final tracksObj = json['tracks'] as Map<String, dynamic>?;

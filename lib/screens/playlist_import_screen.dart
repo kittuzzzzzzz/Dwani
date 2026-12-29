@@ -123,15 +123,7 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
     }
   }
 
-  String _friendlyError(Object e) {
-    final msg = e.toString().replaceFirst('Exception: ', '');
-    if (msg.contains('SocketException') ||
-        msg.contains('Failed host lookup') ||
-        msg.contains('TimeoutException')) {
-      return 'Network problem. Check your connection and try again.';
-    }
-    return msg;
-  }
+  String _friendlyError(Object e) => spotifyFriendlyError(e);
 
   // ---------- job starters ----------
 

@@ -7946,7 +7946,7 @@ void main() {
             200,
           );
         }
-        if (req.url.path == '/v1/playlists/pl_1/tracks') {
+        if (req.url.path == '/v1/playlists/pl_1/items') {
           return http.Response(
             jsonEncode({
               'items': [

@@ -164,9 +164,16 @@ Future<void> showSpotifyPlaylistSheet(
                           ),
                         )
                       else if (tracks.isEmpty)
-                        const Expanded(
+                        Expanded(
                           child: Center(
-                            child: Text('No tracks found in this playlist.'),
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(
+                                spotify.errorMessage ??
+                                    'No tracks found in this playlist.',
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
                           ),
                         )
                       else
@@ -734,6 +741,11 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
                           style: theme.textTheme.bodySmall,
                         ),
                       ),
+                      if (spotify.needsReconnect)
+                        TextButton(
+                          onPressed: _openSignIn,
+                          child: const Text('Reconnect'),
+                        ),
                       IconButton(
                         icon: const Icon(Icons.close_rounded, size: 18),
                         onPressed: spotify.clearError,

@@ -5175,6 +5175,7 @@ class DwaniSpotifyProvider extends ChangeNotifier {
   static const _keyExpiresAtMs = 'dwani_spotify_expires_at_ms';
   static const _keyProfile = 'dwani_spotify_profile';
   static const _keyClientId = 'dwani_spotify_client_id';
+  static const _keyScopes = 'dwani_spotify_scopes';
 
   String _clientId = SpotifyService.defaultClientId;
   String? _accessToken;
@@ -5192,6 +5193,8 @@ class DwaniSpotifyProvider extends ChangeNotifier {
   List<SpotifyTrackItem> _likedTracks = [];
   List<SpotifyTrackItem> _searchResults = [];
   String? _errorMessage;
+  List<String> _grantedScopes = const [];
+  bool _needsReconnect = false;
 
   bool _disposed = false;
 
@@ -5211,6 +5214,17 @@ class DwaniSpotifyProvider extends ChangeNotifier {
   List<SpotifyTrackItem> get likedTracks => _likedTracks;
   List<SpotifyTrackItem> get searchResults => _searchResults;
   String? get errorMessage => _errorMessage;
+
+  /// True when the stored token lacks a required scope (or Spotify
+  /// said so): UI should offer Reconnect instead of a dead end.
+  bool get needsReconnect => _needsReconnect;
+  List<String> get grantedScopes => _grantedScopes;
+
+  void _noteSpotifyError(Object e) {
+    if (e is SpotifyApiException && e.needsReconnect) {
+      _needsReconnect = true;
+    }
+  }
 
   @override
   void notifyListeners() {
@@ -5238,6 +5252,10 @@ class DwaniSpotifyProvider extends ChangeNotifier {
         .trim();
     _refreshToken = savedRefresh.isNotEmpty ? savedRefresh : null;
     _expiresAtMs = prefs.getInt(_keyExpiresAtMs) ?? 0;
+    _grantedScopes = prefs.getStringList(_keyScopes) ?? const [];
+    _needsReconnect = _grantedScopes.isNotEmpty &&
+        !SpotifyService.defaultScopes
+            .every((scope) => _grantedScopes.contains(scope));
 
     final rawProfile = prefs.getString(_keyProfile);
     if (rawProfile != null && rawProfile.isNotEmpty) {
@@ -5275,8 +5293,14 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       _refreshToken = null;
     }
     _expiresAtMs = tokenSet.expiresAtMs;
+    if (tokenSet.scopes.isNotEmpty) {
+      _grantedScopes = tokenSet.scopes;
+      _needsReconnect = !SpotifyService.defaultScopes
+          .every((scope) => _grantedScopes.contains(scope));
+    }
 
     final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_keyScopes, _grantedScopes);
     await SecureSecretStore.instance
         .write(_keyAccessToken, _accessToken!, prefs: prefs);
     if (_refreshToken != null && _refreshToken!.isNotEmpty) {
@@ -5296,9 +5320,12 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     _playlists = [];
     _likedTracks = [];
     _searchResults = [];
+    _grantedScopes = const [];
+    _needsReconnect = false;
     final prefs = await SharedPreferences.getInstance();
     await SecureSecretStore.instance.delete(_keyAccessToken, prefs: prefs);
     await SecureSecretStore.instance.delete(_keyRefreshToken, prefs: prefs);
+    await prefs.remove(_keyScopes);
     await prefs.remove(_keyExpiresAtMs);
     await prefs.remove(_keyProfile);
   }
@@ -5398,7 +5425,9 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       _errorMessage = e.message;
       return false;
     } catch (e) {
-      _errorMessage = 'Could not complete Spotify sign-in: $e';
+      _noteSpotifyError(e);
+      _errorMessage =
+          'Could not complete Spotify sign-in: ${spotifyFriendlyError(e)}';
       return false;
     } finally {
       _isAuthorizing = false;
@@ -5440,7 +5469,9 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       _errorMessage = e.message;
       return false;
     } catch (e) {
-      _errorMessage = 'Could not verify Spotify token: $e';
+      _noteSpotifyError(e);
+      _errorMessage =
+          'Could not verify Spotify token: ${spotifyFriendlyError(e)}';
       return false;
     } finally {
       _isAuthorizing = false;
@@ -5461,26 +5492,50 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     _errorMessage = null;
     notifyListeners();
 
+    // Load each part independently: one failing call (e.g. liked
+    // songs scope) must not blank playlists that loaded fine.
+    Object? firstError;
+    Future<T?> attempt<T>(Future<T> Function(String token) fn) async {
+      try {
+        return await _withValidAccessToken(fn);
+      } on SpotifyAuthExpiredException {
+        rethrow;
+      } catch (e) {
+        firstError ??= e;
+        return null;
+      }
+    }
+
     try {
-      final results = await _withValidAccessToken(
-        (token) => Future.wait([
-          SpotifyService.instance.fetchCurrentUser(token),
-          SpotifyService.instance.fetchUserPlaylists(token),
-          SpotifyService.instance.fetchSavedTracks(token),
-        ]),
+      final user = await attempt(
+        (token) => SpotifyService.instance.fetchCurrentUser(token),
+      );
+      final playlists = await attempt(
+        (token) => SpotifyService.instance.fetchUserPlaylists(token),
+      );
+      final liked = await attempt(
+        (token) => SpotifyService.instance.fetchSavedTracks(token),
       );
       if (_disposed) return;
-
-      _profile = results[0] as SpotifyUserProfile;
-      _playlists = results[1] as List<SpotifyPlaylistItem>;
-      _likedTracks = results[2] as List<SpotifyTrackItem>;
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_keyProfile, jsonEncode(_profile!.toJson()));
+      if (user != null) _profile = user;
+      if (playlists != null) _playlists = playlists;
+      if (liked != null) _likedTracks = liked;
+      if (_profile != null) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_keyProfile, jsonEncode(_profile!.toJson()));
+      }
+      if (firstError != null) {
+        _noteSpotifyError(firstError!);
+        _errorMessage =
+            'Some Spotify data could not load: '
+            '${spotifyFriendlyError(firstError!)}';
+      }
     } on SpotifyAuthExpiredException catch (e) {
       _errorMessage = e.message;
     } catch (e) {
-      _errorMessage = 'Could not load Spotify library: $e';
+      _noteSpotifyError(e);
+      _errorMessage =
+          'Could not load Spotify library: ${spotifyFriendlyError(e)}';
     } finally {
       _isLoadingLibrary = false;
       notifyListeners();
@@ -5503,7 +5558,12 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       notifyListeners();
       return const [];
     } catch (e) {
-      _errorMessage = 'Unable to load playlist tracks: $e';
+      _noteSpotifyError(e);
+      // Typed Spotify errors already carry a complete, friendly
+      // explanation; don't prefix them into a raw-looking banner.
+      _errorMessage = e is SpotifyApiException
+          ? e.userMessage
+          : 'Unable to load playlist tracks: ${spotifyFriendlyError(e)}';
       notifyListeners();
       return const [];
     }
@@ -5549,10 +5609,15 @@ class DwaniSpotifyProvider extends ChangeNotifier {
         'Sign in with Spotify to import playlists.',
       );
     }
-    return _withValidAccessToken(
-      (token) => SpotifyService.instance
-          .fetchPlaylistTracks(token, playlistId, limit: 100, maxPages: 20),
-    );
+    try {
+      return await _withValidAccessToken(
+        (token) => SpotifyService.instance
+            .fetchPlaylistTracks(token, playlistId, limit: 100, maxPages: 20),
+      );
+    } catch (e) {
+      _noteSpotifyError(e);
+      rethrow;
+    }
   }
 
   Future<({SpotifyPlaylistItem playlist, List<SpotifyTrackItem> tracks})>
@@ -5605,7 +5670,8 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       _errorMessage = e.message;
       return const [];
     } catch (e) {
-      _errorMessage = 'Spotify search failed: $e';
+      _noteSpotifyError(e);
+      _errorMessage = 'Spotify search failed: ${spotifyFriendlyError(e)}';
       return const [];
     } finally {
       _isSearching = false;
