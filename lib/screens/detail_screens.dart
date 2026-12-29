@@ -892,6 +892,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Check for Updates',
       'Auto-check',
     ]);
+    final showAbout = _matchesQuery([
+      'About',
+      'GitHub',
+      'Source Code',
+      'Report an Issue',
+      'Issues',
+      'Releases',
+    ]);
 
     final glass = DwaniGlassTheme.of(context);
     final themeLabel = settings.themeMode.label;
@@ -2062,6 +2070,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                             );
                           },
+                        ),
+                        const SizedBox(height: 18),
+                      ],
+
+                      // ABOUT
+                      if (showAbout) ...[
+                        _SettingsSectionHeader(
+                          title: 'About',
+                          isDark: isDark,
+                        ),
+                        _SettingsGlassCard(
+                          isDark: isDark,
+                          child: Column(
+                            children: [
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'GitHub',
+                                subtitle:
+                                    'Source code, releases and issues',
+                                trailingValue: 'kittuzzzzzzz/Dwani',
+                                showChevron: true,
+                                onTap: () async {
+                                  final opened = await AppUpdateService
+                                      .instance
+                                      .openExternalUrl(
+                                    'https://github.com/kittuzzzzzzz/Dwani',
+                                  );
+                                  if (!opened) {
+                                    messenger.showSnackBar(
+                                      const SnackBar(
+                                        content:
+                                            Text('Could not open GitHub'),
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Report an Issue',
+                                subtitle: 'Bugs and feature requests',
+                                showChevron: true,
+                                onTap: () async {
+                                  final opened = await AppUpdateService
+                                      .instance
+                                      .openExternalUrl(
+                                    'https://github.com/kittuzzzzzzz/Dwani/issues',
+                                  );
+                                  if (!opened) {
+                                    messenger.showSnackBar(
+                                      const SnackBar(
+                                        content:
+                                            Text('Could not open GitHub'),
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 18),
                       ],

@@ -1237,8 +1237,14 @@ class AppUpdateService extends ChangeNotifier {
 
   Future<bool> openReleasePage() async {
     final url = _availableRelease?.releasePageUrl ?? _availableRelease?.downloadUrl;
-    // Manifest-supplied URLs are only ever opened over HTTPS.
-    if (url == null || url.isEmpty || !isHttpsUrl(url)) return false;
+    if (url == null) return false;
+    return openExternalUrl(url);
+  }
+
+  /// Opens an external HTTPS URL in the system browser.
+  /// Non-HTTPS URLs are refused.
+  Future<bool> openExternalUrl(String url) async {
+    if (url.isEmpty || !isHttpsUrl(url)) return false;
     if (!kIsWeb &&
         (_platform == TargetPlatform.android ||
             _platform == TargetPlatform.iOS)) {
