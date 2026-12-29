@@ -24,6 +24,7 @@ import '../services/lossless_module_service.dart';
 import '../services/listening_stats.dart';
 import '../services/loudness_normalization.dart';
 import '../services/playlist_import.dart';
+import '../services/lyrics_romanizer.dart';
 import '../services/lyrics_service.dart';
 import '../services/secure_secret_store.dart';
 import '../services/smart_downloads.dart';
@@ -51,6 +52,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyShakeToSkipEnabled = 'dwani_shake_to_skip_enabled';
   static const _keyShakeSensitivity = 'dwani_shake_sensitivity';
   static const _keyLyricsProvider = 'dwani_lyrics_provider';
+  static const _keyLyricsScriptMode = 'dwani_lyrics_script_mode';
   static const _keyAnimatedCoverArt = 'dwani_animated_cover_art_enabled';
   static const _keyAnimatedCoverProvider = 'dwani_animated_cover_provider';
   static const _keyFullCoverArt = 'dwani_full_cover_art_enabled';
@@ -86,6 +88,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
   LyricsProviderType _lyricsProvider = LyricsProviderType.auto;
+  LyricsScriptMode _lyricsScriptMode = LyricsScriptMode.original;
   bool _animatedCoverArtEnabled = true;
   AnimatedCoverProviderPreference _animatedCoverProvider =
       AnimatedCoverProviderPreference.auto;
@@ -123,6 +126,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool get shakeSupported => _shakeSupported;
   bool get isShakeToSkipActive => _shakeSupported && _shakeToSkipEnabled;
   LyricsProviderType get lyricsProvider => _lyricsProvider;
+  LyricsScriptMode get lyricsScriptMode => _lyricsScriptMode;
   bool get animatedCoverArtEnabled => _animatedCoverArtEnabled;
   AnimatedCoverProviderPreference get animatedCoverProvider =>
       _animatedCoverProvider;
@@ -210,6 +214,8 @@ class DwaniSettingsProvider extends ChangeNotifier {
         orElse: () => LyricsProviderType.auto,
       );
     }
+    _lyricsScriptMode =
+        LyricsScriptMode.fromName(prefs.getString(_keyLyricsScriptMode));
     _animatedCoverArtEnabled = prefs.getBool(_keyAnimatedCoverArt) ?? true;
     final animProvStr = prefs.getString(_keyAnimatedCoverProvider);
     if (animProvStr != null) {
@@ -382,6 +388,13 @@ class DwaniSettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyLyricsProvider, provider.name);
+  }
+
+  Future<void> setLyricsScriptMode(LyricsScriptMode mode) async {
+    _lyricsScriptMode = mode;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyLyricsScriptMode, mode.name);
   }
 
   Future<void> setAnimatedCoverArtEnabled(bool enabled) async {
@@ -3070,16 +3083,16 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> _loadLyrics(SongItem song, int metaGen) async {
-    final preferred = activeLyricsProvider.supportsSynced
-        ? activeLyricsProvider
-        : LyricsProviderType.auto;
+    // One fetch: Auto and synced-capable providers prefer synced
+    // lyrics and fall back to plain within the same request round, so
+    // the lyrics view (and Manglish romanization) still has something
+    // to show when no synced lyrics exist anywhere.
     final res = await LyricsService.instance.getLyrics(
       song,
-      provider: preferred,
-      syncedOnly: true,
+      provider: activeLyricsProvider,
     );
     if (_disposed || metaGen != _trackMetadataGen) return;
-    _lyrics = (res != null && res.hasSynced) ? res : null;
+    _lyrics = (res != null && res.hasAny) ? res : null;
     _isLoadingLyrics = false;
     notifyListeners();
   }
@@ -3153,16 +3166,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _isLoadingLyrics = true;
     notifyListeners();
     final requested = provider ?? activeLyricsProvider;
-    final targetProvider =
-        requested.supportsSynced ? requested : LyricsProviderType.auto;
     final res = await LyricsService.instance.getLyrics(
       song,
-      provider: targetProvider,
+      provider: requested,
       forceRefresh: forceRefresh,
-      syncedOnly: true,
     );
     if (_disposed || metaGen != _trackMetadataGen) return;
-    _lyrics = (res != null && res.hasSynced) ? res : null;
+    _lyrics = (res != null && res.hasAny) ? res : null;
     _isLoadingLyrics = false;
     notifyListeners();
   }

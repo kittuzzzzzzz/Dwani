@@ -7,6 +7,7 @@ import '../providers/dwani_provider.dart';
 import '../services/app_update_service.dart';
 import '../services/download_service.dart';
 import '../services/home_widget_service.dart';
+import '../services/lyrics_romanizer.dart';
 import '../services/lyrics_service.dart';
 import '../services/shake_to_skip_service.dart';
 import '../services/ytmusic_service.dart';
@@ -867,6 +868,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Country',
       'Region',
       'Lyrics',
+      'Manglish',
+      'Romanization',
+      'Malayalam',
       'Widget',
       'Widgets',
       'Home Screen',
@@ -1754,6 +1758,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   player,
                                 ),
                               ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Lyrics Script',
+                                subtitle:
+                                    'Show Malayalam lyrics in Manglish (Latin letters)',
+                                trailingValue:
+                                    settings.lyricsScriptMode.label,
+                                showChevron: true,
+                                onTap: () => _showLyricsScriptSheet(
+                                  context,
+                                  settings,
+                                ),
+                              ),
                               if (!kIsWeb &&
                                   defaultTargetPlatform ==
                                       TargetPlatform.android) ...[
@@ -2529,6 +2547,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
               }),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  void _showLyricsScriptSheet(
+    BuildContext context,
+    DwaniSettingsProvider settings,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 16),
+          children: [
+            const ListTile(
+              title: Text(
+                'Lyrics Script',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+              subtitle: Text(
+                'Malayalam lyrics can be shown in Manglish — '
+                'e.g. സ്നേഹം becomes "sneham". Converted on-device, works offline.',
+              ),
+            ),
+            ...LyricsScriptMode.values.map((m) {
+              final selected = m == settings.lyricsScriptMode;
+              return ListTile(
+                leading: Icon(
+                  selected
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  color: selected ? DwaniColors.seed : null,
+                ),
+                title: Text(
+                  m.label,
+                  style: TextStyle(
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+                subtitle: Text(m.description),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await settings.setLyricsScriptMode(m);
+                },
+              );
+            }),
+          ],
         ),
       ),
     );

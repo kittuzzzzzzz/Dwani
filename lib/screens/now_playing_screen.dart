@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../services/audio_visualizer_service.dart';
+import '../services/lyrics_romanizer.dart';
 import '../services/lyrics_service.dart';
 import '../services/sleep_timer.dart';
 import '../theme/dwani_theme.dart';
@@ -2138,6 +2139,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   Widget _buildInlineLyricsStrip(SongItem song) {
     final lyrics =
         context.select<DwaniPlayerProvider, LyricsResult?>((p) => p.lyrics);
+    final scriptMode = context.select<DwaniSettingsProvider, LyricsScriptMode>(
+      (s) => s.lyricsScriptMode,
+    );
     if (lyrics == null || !lyrics.hasSynced) {
       return const SizedBox.shrink();
     }
@@ -2268,7 +2272,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                       ],
                                     )
                                   : Text(
-                                      line.text,
+                                      scriptMode == LyricsScriptMode.original
+                                          ? line.text
+                                          : LyricsRomanizer.romanize(line.text),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -2871,6 +2877,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     final effectiveProvider = activeProvider.supportsSynced
         ? activeProvider
         : LyricsProviderType.auto;
+    final scriptMode = context.select<DwaniSettingsProvider, LyricsScriptMode>(
+      (s) => s.lyricsScriptMode,
+    );
+    final hasMalayalam = lyrics != null &&
+        (lyrics.syncedLines.any(
+              (l) => LyricsRomanizer.containsMalayalam(l.text),
+            ) ||
+            LyricsRomanizer.containsMalayalam(lyrics.plainLyrics ?? ''));
 
     Widget body;
     if (isLoadingLyrics) {
@@ -2878,7 +2892,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         key: ValueKey('lyrics_loading'),
         child: CircularProgressIndicator(color: DwaniColors.seed),
       );
-    } else if (lyrics == null || !lyrics.hasSynced) {
+    } else if (lyrics == null || !lyrics.hasAny) {
       body = Center(
         key: const ValueKey('lyrics_empty'),
         child: Padding(
@@ -2890,7 +2904,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   size: 48, color: Colors.white.withValues(alpha: 0.4)),
               const SizedBox(height: 12),
               Text(
-                'Synced lyrics not available for this track',
+                'Lyrics not available for this track',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.7)),
               ),
@@ -2907,6 +2921,44 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ],
           ),
         ),
+      );
+    } else if (!lyrics.hasSynced) {
+      // Plain (unsynced) lyrics fallback.
+      final plainLines = (lyrics.plainLyrics ?? '').split('\n');
+      body = ListView.builder(
+        key: const ValueKey('lyrics_plain'),
+        padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 18),
+        itemCount: plainLines.length + 1,
+        itemBuilder: (context, idx) {
+          if (idx == plainLines.length) {
+            final credit = (lyrics.attribution?.isNotEmpty == true)
+                ? lyrics.attribution!
+                : 'Credit: ${lyrics.source}';
+            return Padding(
+              padding: const EdgeInsets.only(top: 18, bottom: 10),
+              child: Text(
+                credit,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.white.withValues(alpha: 0.42),
+                ),
+              ),
+            );
+          }
+          final line = plainLines[idx];
+          if (line.trim().isEmpty) return const SizedBox(height: 14);
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: _lyricTextColumn(
+              line,
+              scriptMode,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              color: Colors.white.withValues(alpha: 0.88),
+            ),
+          );
+        },
       );
     } else {
       if (_lastLyricsVideoId != currentId) {
@@ -2931,7 +2983,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             _lastActiveLyricIdx = activeIdx;
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (_lyricsScrollController.hasClients) {
-                final target = (activeIdx * 56.0 - 110.0).clamp(
+                final target = (activeIdx * (scriptMode == LyricsScriptMode.both ? 88.0 : 56.0) - 110.0).clamp(
                   0.0,
                   _lyricsScrollController.position.maxScrollExtent,
                 );
@@ -2979,18 +3031,24 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   onTap: () => player.seekTo(Duration(milliseconds: line.timeMs)),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 11),
-                    child: Text(
-                      displayText,
-                      style: TextStyle(
-                        fontSize: line.isInstrumental ? 16.5 : 19,
-                        fontWeight: FontWeight.w700,
-                        fontStyle: line.isInstrumental
-                            ? FontStyle.italic
-                            : FontStyle.normal,
-                        color: Colors.white.withValues(alpha: 0.36),
-                        height: 1.35,
-                      ),
-                    ),
+                    child: line.isInstrumental
+                        ? Text(
+                            displayText,
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w700,
+                              fontStyle: FontStyle.italic,
+                              color: Colors.white.withValues(alpha: 0.36),
+                              height: 1.35,
+                            ),
+                          )
+                        : _lyricTextColumn(
+                            displayText,
+                            scriptMode,
+                            fontSize: 19,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white.withValues(alpha: 0.36),
+                          ),
                   ),
                 );
               }
@@ -3023,18 +3081,24 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             Colors.white.withValues(alpha: 0.52),
                           ],
                         ).createShader(bounds),
-                        child: Text(
-                          displayText,
-                          style: TextStyle(
-                            fontSize: line.isInstrumental ? 20 : 23,
-                            fontWeight: FontWeight.w800,
-                            fontStyle: line.isInstrumental
-                                ? FontStyle.italic
-                                : FontStyle.normal,
-                            color: Colors.white,
-                            height: 1.35,
-                          ),
-                        ),
+                        child: line.isInstrumental
+                            ? Text(
+                                displayText,
+                                style: const TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                  fontStyle: FontStyle.italic,
+                                  color: Colors.white,
+                                  height: 1.35,
+                                ),
+                              )
+                            : _lyricTextColumn(
+                                displayText,
+                                scriptMode,
+                                fontSize: 23,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
                       );
                     },
                   ),
@@ -3050,7 +3114,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         ? 'Searching ${effectiveProvider.label}...'
         : lyrics != null && lyrics.hasSynced
             ? '${lyrics.source} • Synced'
-            : effectiveProvider.label;
+            : lyrics != null && lyrics.hasAny
+                ? '${lyrics.source} • Plain'
+                : effectiveProvider.label;
 
     return Column(
       key: const ValueKey('lyrics_container'),
@@ -3140,7 +3206,66 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ],
           ),
         ),
+        if (hasMalayalam && !isLoadingLyrics)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 2, 20, 6),
+            child: Row(
+              children: [
+                for (final mode in LyricsScriptMode.values) ...[
+                  _LyricsScriptChip(
+                    key: ValueKey('lyrics_script_${mode.name}'),
+                    label: mode.label,
+                    selected: scriptMode == mode,
+                    onTap: () => context
+                        .read<DwaniSettingsProvider>()
+                        .setLyricsScriptMode(mode),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ),
         Expanded(child: body),
+      ],
+    );
+  }
+
+  /// One lyric line rendered per [LyricsScriptMode]: original,
+  /// romanized (Manglish), or original with Manglish underneath.
+  Widget _lyricTextColumn(
+    String text,
+    LyricsScriptMode mode, {
+    required double fontSize,
+    required FontWeight fontWeight,
+    required Color color,
+  }) {
+    final style = TextStyle(
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      color: color,
+      height: 1.35,
+    );
+    if (mode == LyricsScriptMode.original ||
+        !LyricsRomanizer.containsMalayalam(text)) {
+      return Text(text, style: style);
+    }
+    final romanized = LyricsRomanizer.romanize(text);
+    if (mode == LyricsScriptMode.romanized) {
+      return Text(romanized, style: style);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(text, style: style),
+        Text(
+          romanized,
+          style: style.copyWith(
+            fontSize: fontSize * 0.72,
+            fontWeight: FontWeight.w600,
+            color: color.withValues(alpha: color.a * 0.75),
+          ),
+        ),
       ],
     );
   }
@@ -5105,3 +5230,46 @@ class _InstrumentalDots extends StatelessWidget {
   }
 }
 
+
+
+class _LyricsScriptChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _LyricsScriptChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected
+              ? Colors.white.withValues(alpha: 0.92)
+              : Colors.white.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: selected ? 0.92 : 0.22),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected
+                ? Colors.black87
+                : Colors.white.withValues(alpha: 0.85),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}

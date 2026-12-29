@@ -2520,7 +2520,7 @@ void main() {
     expect(reloaded.lyricsProvider, LyricsProviderType.kugou);
   });
 
-  testWidgets('NowPlayingScreen shows synced lyrics only and switches synced providers; SettingsScreen configures default',
+  testWidgets('NowPlayingScreen shows plain lyrics fallback and switches synced providers; SettingsScreen configures default',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final settings = DwaniSettingsProvider();
@@ -2560,7 +2560,7 @@ void main() {
       durationSeconds: 180,
     );
     player.debugSetQueue([song], currentIndex: 0);
-    // Plain-only lyrics must not render in NowPlayingScreen inline strip or full view
+    // Plain-only lyrics render in the full view (not the inline strip)
     player.debugSetLyrics(
       const LyricsResult(
         plainLyrics: 'Unsynced plain lyric line',
@@ -2584,15 +2584,12 @@ void main() {
 
     expect(find.text('Unsynced plain lyric line'), findsNothing);
 
-    // Open full lyrics view -> shows synced unavailable empty state
+    // Open full lyrics view -> plain lyrics fallback renders
     await tester.tap(find.byIcon(Icons.lyrics_rounded));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('lyrics_empty')), findsOneWidget);
-    expect(
-      find.text('Synced lyrics not available for this track'),
-      findsOneWidget,
-    );
-    expect(find.text('Unsynced plain lyric line'), findsNothing);
+    expect(find.byKey(const ValueKey('lyrics_plain')), findsOneWidget);
+    expect(find.text('JioSaavn • Plain'), findsOneWidget);
+    expect(find.text('Unsynced plain lyric line'), findsOneWidget);
 
     // Set synced KuGou lyrics and verify synced rendering
     player.debugSetLyrics(
