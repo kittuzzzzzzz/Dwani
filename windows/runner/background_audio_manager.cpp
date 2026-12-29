@@ -3,7 +3,9 @@
 #include <roapi.h>
 #include <shellapi.h>
 #include <systemmediatransportcontrolsinterop.h>
+#include <windows.foundation.h>
 #include <windows.media.core.h>
+#include <windows.storage.streams.h>
 #include <winstring.h>
 #include <wrl/event.h>
 
@@ -124,9 +126,11 @@ void BackgroundAudioManager::Initialize(HWND hwnd,
             current_title_ = GetWideArg(*args, "title");
             current_artist_ = GetWideArg(*args, "artist");
             current_album_ = GetWideArg(*args, "album");
+            current_artwork_url_ = GetWideArg(*args, "artworkUrl");
             UpdateTrayTooltip();
             UpdateSmtc(has_track_, current_title_, current_artist_,
-                       current_album_, is_playing_, has_next_, has_previous_);
+                       current_album_, current_artwork_url_, is_playing_,
+                       has_next_, has_previous_);
           }
           result->Success();
           return;
@@ -414,6 +418,7 @@ void BackgroundAudioManager::UpdateSmtc(bool has_track,
                                         const std::wstring& title,
                                         const std::wstring& artist,
                                         const std::wstring& album,
+                                        const std::wstring& artwork_url,
                                         bool is_playing,
                                         bool has_next,
                                         bool has_previous) {
@@ -453,6 +458,41 @@ void BackgroundAudioManager::UpdateSmtc(bool has_track,
     if (SUCCEEDED(music_props.As(&music_props2)) && music_props2) {
       ScopedHString hs_album(album);
       if (hs_album.get()) music_props2->put_AlbumTitle(hs_album.get());
+    }
+  }
+  // Album art thumbnail for the Windows media overlay / lock screen.
+  if (!artwork_url.empty()) {
+    Microsoft::WRL::ComPtr<ABI::Windows::Foundation::IUriRuntimeClassFactory>
+        uri_factory;
+    ScopedHString uri_class(RuntimeClass_Windows_Foundation_Uri);
+    if (uri_class.get() &&
+        SUCCEEDED(RoGetActivationFactory(uri_class.get(),
+                                         IID_PPV_ARGS(&uri_factory))) &&
+        uri_factory) {
+      ScopedHString hs_url(artwork_url);
+      Microsoft::WRL::ComPtr<ABI::Windows::Foundation::IUriRuntimeClass> uri;
+      if (hs_url.get() &&
+          SUCCEEDED(uri_factory->CreateUri(hs_url.get(), &uri)) && uri) {
+        Microsoft::WRL::ComPtr<
+            ABI::Windows::Storage::Streams::
+                IRandomAccessStreamReferenceStatics>
+            stream_statics;
+        ScopedHString stream_class(
+            RuntimeClass_Windows_Storage_Streams_RandomAccessStreamReference);
+        if (stream_class.get() &&
+            SUCCEEDED(RoGetActivationFactory(
+                stream_class.get(), IID_PPV_ARGS(&stream_statics))) &&
+            stream_statics) {
+          Microsoft::WRL::ComPtr<
+              ABI::Windows::Storage::Streams::IRandomAccessStreamReference>
+              thumbnail;
+          if (SUCCEEDED(stream_statics->CreateFromUri(uri.Get(),
+                                                      &thumbnail)) &&
+              thumbnail) {
+            updater->put_Thumbnail(thumbnail.Get());
+          }
+        }
+      }
     }
   }
   updater->Update();

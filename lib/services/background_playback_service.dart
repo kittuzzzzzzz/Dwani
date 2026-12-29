@@ -74,6 +74,7 @@ class BackgroundPlaybackService {
         'title': song?.title ?? '',
         'artist': song?.artistText ?? '',
         'album': song?.album?.name ?? 'Spotune',
+        'artworkUrl': song?.highResThumbnail ?? '',
         'isPlaying': isPlaying,
         'hasNext': hasNext,
         'hasPrevious': hasPrevious,

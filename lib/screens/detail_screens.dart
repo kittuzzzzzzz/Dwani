@@ -782,6 +782,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _isSearching = false;
+  bool _retaggingDownloads = false;
+  String? _retagProgress;
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
 
@@ -887,6 +889,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Wi-Fi',
       'Liked Songs',
       'Storage Limit',
+      'Album Art',
+      'Metadata',
+      'Embed',
+      'Cover',
     ]);
     final showUpdates = _matchesQuery([
       'App Updates',
@@ -1947,6 +1953,87 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     : () => smart.setManualOffline(
                                           !smart.manualOffline,
                                         ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Embed Album Art',
+                                subtitle:
+                                    'Save cover art, title, artist and album '
+                                    'inside downloaded files',
+                                trailing: Switch(
+                                  value: settings.embedAlbumArtEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setEmbedAlbumArtEnabled(val),
+                                ),
+                                onTap: () =>
+                                    settings.setEmbedAlbumArtEnabled(
+                                  !settings.embedAlbumArtEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Fix Existing Downloads',
+                                subtitle: _retaggingDownloads
+                                    ? (_retagProgress ??
+                                        'Embedding album art…')
+                                    : 'Add album art & metadata to songs '
+                                        'already downloaded',
+                                showChevron: !_retaggingDownloads,
+                                onTap: _retaggingDownloads
+                                    ? null
+                                    : () async {
+                                        if (library.downloadedEntries
+                                            .isEmpty) {
+                                          messenger.showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                  'No downloads yet'),
+                                            ),
+                                          );
+                                          return;
+                                        }
+                                        setState(() {
+                                          _retaggingDownloads = true;
+                                          _retagProgress = null;
+                                        });
+                                        try {
+                                          final result = await library
+                                              .retagExistingDownloads(
+                                            onProgress: (done, total) {
+                                              if (mounted) {
+                                                setState(() {
+                                                  _retagProgress =
+                                                      'Embedding album art… '
+                                                      '$done/$total';
+                                                });
+                                              }
+                                            },
+                                          );
+                                          messenger.showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                'Album art added to '
+                                                '${result.tagged} of '
+                                                '${result.total} downloads'
+                                                '${result.skipped > 0 ? ' • ${result.skipped} unsupported format' : ''}'
+                                                '${result.failed > 0 ? ' • ${result.failed} failed' : ''}'
+                                                '${result.artworkMissing > 0 ? ' • ${result.artworkMissing} without artwork' : ''}',
+                                              ),
+                                            ),
+                                          );
+                                        } finally {
+                                          if (mounted) {
+                                            setState(() {
+                                              _retaggingDownloads = false;
+                                              _retagProgress = null;
+                                            });
+                                          }
+                                        }
+                                      },
                               ),
                             ],
                           ),

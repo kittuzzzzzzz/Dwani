@@ -65,6 +65,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keySmartStorageLimit = 'dwani_smart_storage_limit';
   static const _keySleepFadeSeconds = 'dwani_sleep_fade_seconds';
   static const _keyNormalizeVolume = 'dwani_normalize_volume_enabled';
+  static const _keyEmbedAlbumArt = DownloadService.embedAlbumArtPrefKey;
   static const _keyLoudnessTarget = 'dwani_loudness_target';
   static const MethodChannel _liquidGlassChannel =
       MethodChannel('com.music.dwani.dwani_music/liquid_glass');
@@ -105,6 +106,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   // bounds and only when the source reported loudness, so enabling it
   // can only even out track-to-track jumps.
   bool _normalizeVolumeEnabled = true;
+  bool _embedAlbumArtEnabled = true;
   LoudnessTarget _loudnessTarget = LoudnessTarget.balanced;
 
   DwaniThemeMode get themeMode => _themeMode;
@@ -141,6 +143,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   int get sleepFadeSeconds => _sleepFadeSeconds;
   Duration get sleepFadeDuration => Duration(seconds: _sleepFadeSeconds);
   bool get normalizeVolumeEnabled => _normalizeVolumeEnabled;
+  bool get embedAlbumArtEnabled => _embedAlbumArtEnabled;
   LoudnessTarget get loudnessTarget => _loudnessTarget;
 
   bool get losslessModuleEnabled => LosslessModuleService.instance.enabled;
@@ -239,6 +242,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
                 SleepTimerLogic.defaultFadeSeconds)
             .clamp(0, 60);
     _normalizeVolumeEnabled = prefs.getBool(_keyNormalizeVolume) ?? true;
+    _embedAlbumArtEnabled = prefs.getBool(_keyEmbedAlbumArt) ?? true;
     _loudnessTarget =
         LoudnessTarget.fromName(prefs.getString(_keyLoudnessTarget));
 
@@ -486,6 +490,14 @@ class DwaniSettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyNormalizeVolume, enabled);
+  }
+
+  Future<void> setEmbedAlbumArtEnabled(bool enabled) async {
+    if (_embedAlbumArtEnabled == enabled) return;
+    _embedAlbumArtEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyEmbedAlbumArt, enabled);
   }
 
   Future<void> setLoudnessTarget(LoudnessTarget target) async {
@@ -1062,6 +1074,17 @@ class DwaniLibraryProvider extends ChangeNotifier {
   Future<void> removeDownload(String videoId) async {
     await DownloadService.instance.removeDownload(videoId);
     notifyListeners();
+  }
+
+  /// Embeds album art/metadata into already-downloaded files.
+  Future<RetagDownloadsResult> retagExistingDownloads({
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final result = await DownloadService.instance.retagExistingDownloads(
+      onProgress: onProgress,
+    );
+    notifyListeners();
+    return result;
   }
 }
 

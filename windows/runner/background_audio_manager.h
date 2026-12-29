@@ -44,6 +44,7 @@ class BackgroundAudioManager {
                   const std::wstring& title,
                   const std::wstring& artist,
                   const std::wstring& album,
+                  const std::wstring& artwork_url,
                   bool is_playing,
                   bool has_next,
                   bool has_previous);
@@ -64,6 +65,7 @@ class BackgroundAudioManager {
   std::wstring current_title_;
   std::wstring current_artist_;
   std::wstring current_album_;
+  std::wstring current_artwork_url_;
 
   Microsoft::WRL::ComPtr<
       ABI::Windows::Media::ISystemMediaTransportControls>
