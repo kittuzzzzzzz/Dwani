@@ -29,6 +29,7 @@ import '../services/lyrics_romanizer.dart';
 import '../services/lyrics_service.dart';
 import '../services/secure_secret_store.dart';
 import '../services/smart_downloads.dart';
+import '../services/stream_recovery.dart';
 import '../services/shake_to_skip_service.dart';
 import '../services/sleep_timer.dart';
 import '../services/spotify_service.dart';
@@ -1440,7 +1441,22 @@ class DwaniPlayerProvider extends ChangeNotifier {
   bool _inStreamSetup = false;
   int _recoveryAttempts = 0;
   final Set<String> _failedClientsForTrack = {};
-  static const int _maxRecoveryAttempts = 4;
+  static const int _maxRecoveryAttempts =
+      StreamRecoveryPolicy.maxRecoveryAttempts;
+  // Stream-recovery state: alternate upload being streamed in place
+  // of the queue item, ids already tried, consecutive final failures
+  // (auto-skip cap), and the stall watchdog / auto-skip timers.
+  String? _streamVideoIdOverride;
+  final Set<String> _triedAlternateVideoIds = {};
+  bool _alternateSearchDone = false;
+  int _consecutiveStreamFailures = 0;
+  int _recoveryInFlightGen = -1;
+  Timer? _autoSkipTimer;
+  Timer? _stallWatchdogTimer;
+  int _watchdogGen = -1;
+  DateTime? _lastPlaybackProgressAt;
+  Duration _lastProgressPosition = Duration.zero;
+  Duration _lastProgressBuffered = Duration.zero;
   AudioStreamInfo? _activeStreamInfo;
   final Set<String> _prewarmingVideoIds = {};
   bool _disposed = false;
@@ -1457,6 +1473,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   @visibleForTesting
   Future<List<SongItem>> Function(String videoId)? debugRadioFetcher;
+
+  /// Test hook for the alternate-upload search stage.
+  @visibleForTesting
+  Future<SongItem?> Function(SongItem song, Set<String> triedVideoIds)?
+      debugAlternateFinder;
+
+  @visibleForTesting
+  Duration debugAutoSkipDelay = StreamRecoveryPolicy.autoSkipDelay;
 
   // ---- AI DJ mood radio ----
   // On-device DJ: prompt/mood understanding + YTM/JioSaavn search +
@@ -2496,6 +2520,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _playerSubs.add(
       player.playerStateStream.listen((state) {
         _isPlaying = state.playing;
+        if (state.processingState == ja.ProcessingState.buffering ||
+            state.processingState == ja.ProcessingState.loading) {
+          _armStallWatchdog(_loadGeneration);
+        } else if (state.processingState == ja.ProcessingState.ready &&
+            state.playing) {
+          _cancelStallWatchdog();
+          _consecutiveStreamFailures = 0;
+        }
         if (state.processingState == ja.ProcessingState.completed &&
             _completedGen != _loadGeneration &&
             !_isLoading) {
@@ -2540,7 +2572,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
       player.playbackEventStream.listen(
         (_) {},
         onError: (Object e, StackTrace st) {
-          _onStreamPlaybackFailure(currentSong, _loadGeneration);
+          _onStreamPlaybackFailure(currentSong, _loadGeneration, error: e);
         },
       ),
     );
@@ -2553,6 +2585,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
         (state) {
           if (_disposed) return;
           _isPlaying = state == PlayerState.playing;
+          if (_isPlaying && !_isLoading) {
+            _cancelStallWatchdog();
+            _consecutiveStreamFailures = 0;
+          }
           notifyListeners();
           _syncBackgroundNotification();
         },
@@ -2905,6 +2941,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
   void _finishCrossfade() {
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
+    _autoSkipTimer?.cancel();
+    _stallWatchdogTimer?.cancel();
     _normRampTimer?.cancel();
     _normRampTimer = null;
     _isCrossfading = false;
@@ -3111,51 +3149,293 @@ class DwaniPlayerProvider extends ChangeNotifier {
     return songs.take(25).toList();
   }
 
+  void _logStreamFailure(String stage, Object? error) {
+    if (kDebugMode) {
+      debugPrint(
+        '[dwani-stream] $stage kind='
+        '${StreamRecoveryPolicy.classify(error, offline: _isOffline).name} '
+        'client=${_activeStreamInfo?.clientTag} '
+        'attempt=$_recoveryAttempts '
+        'error=${StreamRecoveryPolicy.redactForLog(error)}',
+      );
+    }
+  }
+
   bool _canRecoverTrack(SongItem? song) {
-    if (song == null) return false;
+    if (song == null || _isOffline) return false;
     if (_recoveryAttempts >= _maxRecoveryAttempts) return false;
+    // A resolver failure leaves _activeStreamInfo null; that used to
+    // block recovery entirely, so one failed resolve (e.g. every
+    // InnerTube client refusing a track) went straight to the
+    // "Unable to stream" banner with no retry or alternate upload.
     final failedInfo = _activeStreamInfo;
-    if (failedInfo == null) return false;
-    if (!failedInfo.fromCache &&
+    if (failedInfo == null &&
+        _alternateSearchDone &&
+        _streamVideoIdOverride == null &&
+        _recoveryAttempts >= 2) {
+      // Resolver keeps failing and no alternate upload exists.
+      return false;
+    }
+    if (failedInfo != null &&
+        !failedInfo.fromCache &&
         failedInfo.clientTag != null &&
-        _failedClientsForTrack.contains(failedInfo.clientTag)) {
+        _failedClientsForTrack.contains(failedInfo.clientTag) &&
+        _alternateSearchDone) {
+      // This client already failed and there is no alternate upload
+      // left to try: further hops would repeat the same failure.
       return false;
     }
     return true;
   }
 
-  Future<void> _triggerStreamRecovery(SongItem song, int gen) async {
+  /// Search for another upload of the same song (YTM title+artist and
+  /// title-only, plus a JioSaavn metadata pass whose canonical
+  /// title/artist feeds a second YTM search). JioSaavn has no direct
+  /// stream URL in this app, so its role is better metadata, not a
+  /// separate playable source.
+  Future<SongItem?> _findAlternateUpload(SongItem song) async {
+    final finder = debugAlternateFinder;
+    if (finder != null) {
+      return finder(song, Set<String>.unmodifiable(_triedAlternateVideoIds));
+    }
+    // In tests with a fake resolver there is no network search.
+    if (debugStreamResolver != null) return null;
+    final candidates = <SongItem>[];
+    Future<void> searchYtm(String query) async {
+      if (query.trim().isEmpty) return;
+      try {
+        final res = await YtMusicService.instance
+            .search(query, countryCode: settings.countryCode)
+            .timeout(const Duration(seconds: 8));
+        candidates.addAll(res.songs);
+      } catch (_) {}
+    }
+
+    await searchYtm('${song.title} ${song.artistText}');
+    var pick = StreamRecoveryPolicy.pickAlternateCandidate(
+      song,
+      candidates,
+      triedVideoIds: _triedAlternateVideoIds,
+    );
+    if (pick != null) return pick;
+    await searchYtm(song.title);
+    pick = StreamRecoveryPolicy.pickAlternateCandidate(
+      song,
+      candidates,
+      triedVideoIds: _triedAlternateVideoIds,
+    );
+    if (pick != null) return pick;
+    try {
+      final jio = await JioSaavnService.instance
+          .searchSongs('${song.title} ${song.artistText}', limit: 5)
+          .timeout(const Duration(seconds: 8));
+      if (jio.isNotEmpty) {
+        await searchYtm('${jio.first.title} ${jio.first.artists}');
+        pick = StreamRecoveryPolicy.pickAlternateCandidate(
+          song,
+          candidates,
+          triedVideoIds: _triedAlternateVideoIds,
+        );
+      }
+    } catch (_) {}
+    return pick;
+  }
+
+  Future<void> _triggerStreamRecovery(
+    SongItem song,
+    int gen, {
+    Object? error,
+  }) async {
     if (_disposed || gen != _loadGeneration || !_canRecoverTrack(song)) return;
+    if (_recoveryInFlightGen == gen) return;
+    _recoveryInFlightGen = gen;
+    _logStreamFailure('recovery', error);
     _recoveryAttempts++;
+    final resume = StreamRecoveryPolicy.resumePosition(_position, _duration);
     final failedInfo = _activeStreamInfo;
     LosslessModuleService.instance.invalidateStreamCache(song.videoId);
     YtMusicService.instance.invalidateStreamCache(song.videoId);
+    if (_streamVideoIdOverride != null) {
+      YtMusicService.instance
+          .invalidateStreamCache(_streamVideoIdOverride!);
+    }
     if (failedInfo != null &&
         !failedInfo.fromCache &&
         failedInfo.clientTag != null) {
       _failedClientsForTrack.add(failedInfo.clientTag!);
     }
+    // Stage 2+: if re-resolving the same videoId keeps failing (or
+    // the resolver itself failed), try an alternate upload.
+    final resolverFailed = failedInfo == null;
+    if (!_alternateSearchDone &&
+        (resolverFailed || _recoveryAttempts >= 2)) {
+      _alternateSearchDone = true;
+      try {
+        final alternate = await _findAlternateUpload(song)
+            .timeout(StreamRecoveryPolicy.alternateSearchTimeout);
+        if (_disposed || gen != _loadGeneration) return;
+        if (alternate != null) {
+          _triedAlternateVideoIds.add(alternate.videoId);
+          _streamVideoIdOverride = alternate.videoId;
+          _failedClientsForTrack.clear();
+          if (kDebugMode) {
+            debugPrint(
+              '[dwani-stream] alternate upload for "${song.title}"',
+            );
+          }
+        }
+      } catch (_) {}
+    }
+    if (_disposed || gen != _loadGeneration || !_wantsPlayback) return;
     await _startCurrentTrack(
       isRecovery: true,
       excludeClients: Set<String>.unmodifiable(_failedClientsForTrack),
+      resumePosition: resume,
     );
   }
 
-  void _onStreamPlaybackFailure(SongItem? song, int gen) {
-    if (_disposed || gen != _loadGeneration || _inStreamSetup) return;
-    if (song != null && _canRecoverTrack(song)) {
-      unawaited(_triggerStreamRecovery(song, gen));
-      return;
-    }
+  /// Final failure after every fallback: honest message, then
+  /// auto-skip if there is a next track (capped, so a broken queue
+  /// cannot burn through itself).
+  void _handleFinalStreamFailure(
+    SongItem? song,
+    int gen, {
+    Object? error,
+  }) {
+    if (_disposed || gen != _loadGeneration) return;
+    _logStreamFailure('final', error);
     if (_isCrossfading) {
       _cancelCrossfade(stopOutgoing: true);
     }
+    _cancelStallWatchdog();
     _isLoading = false;
     _isPlaying = false;
-    final title = song?.title ?? 'track';
-    _errorMessage = 'Unable to stream "$title". Tap retry or skip.';
+    _consecutiveStreamFailures++;
+    final kind =
+        StreamRecoveryPolicy.classify(error, offline: _isOffline);
+    final autoSkip = song != null &&
+        StreamRecoveryPolicy.shouldAutoSkip(
+          hasNext: hasNext,
+          consecutiveFailures: _consecutiveStreamFailures - 1,
+          wantsPlayback: _wantsPlayback,
+          sleepEndOfSong:
+              SleepTimerLogic.shouldStopAtTrackEnd(_sleepTimerMode),
+          kind: kind,
+        );
+    _errorMessage = StreamRecoveryPolicy.failureMessage(
+      song?.title ?? 'track',
+      kind,
+      autoSkipping: autoSkip,
+    );
     notifyListeners();
     _syncBackgroundNotification();
+    if (!autoSkip) return;
+    _autoSkipTimer?.cancel();
+    final failedId = song.videoId;
+    _autoSkipTimer = Timer(debugAutoSkipDelay, () {
+      if (_disposed || gen != _loadGeneration) return;
+      if (currentSong?.videoId != failedId) return;
+      if (!_wantsPlayback ||
+          SleepTimerLogic.shouldStopAtTrackEnd(_sleepTimerMode)) {
+        return;
+      }
+      unawaited(skipNext(manual: false));
+    });
+  }
+
+  void _onStreamPlaybackFailure(
+    SongItem? song,
+    int gen, {
+    Object? error,
+  }) {
+    if (_disposed || gen != _loadGeneration) return;
+    if (!_wantsPlayback) return;
+    if (song != null && _canRecoverTrack(song)) {
+      unawaited(_triggerStreamRecovery(song, gen, error: error));
+      return;
+    }
+    _handleFinalStreamFailure(song, gen, error: error);
+  }
+
+  /// Stall watchdog: loading/buffering with no position or buffer
+  /// progress for the threshold means the stream is wedged (expired
+  /// URL mid-buffer, dead proxy, silent network drop). Re-resolve
+  /// once per attempt budget instead of spinning forever.
+  void _cancelStallWatchdog() {
+    _stallWatchdogTimer?.cancel();
+    _stallWatchdogTimer = null;
+    _watchdogGen = -1;
+  }
+
+  void _armStallWatchdog(int gen) {
+    if (_watchdogGen == gen && _stallWatchdogTimer?.isActive == true) {
+      return;
+    }
+    _stallWatchdogTimer?.cancel();
+    _watchdogGen = gen;
+    _lastPlaybackProgressAt = DateTime.now();
+    _lastProgressPosition = _position;
+    _lastProgressBuffered = _bufferedPosition;
+    _stallWatchdogTimer =
+        Timer.periodic(const Duration(seconds: 5), (timer) {
+      if (_disposed || gen != _loadGeneration) {
+        timer.cancel();
+        return;
+      }
+      final healthy = _isPlaying &&
+          !_isLoading &&
+          (!_useJustAudio ||
+              _justPlayer?.processingState == ja.ProcessingState.ready);
+      if (healthy) {
+        // Playback is fine; a later buffering state re-arms the
+        // watchdog from the player-state listener.
+        _cancelStallWatchdog();
+        return;
+      }
+      final progressed = _position > _lastProgressPosition ||
+          _bufferedPosition > _lastProgressBuffered;
+      if (progressed) {
+        _lastProgressPosition = _position;
+        _lastProgressBuffered = _bufferedPosition;
+        _lastPlaybackProgressAt = DateTime.now();
+        // Real playback progress: the failure streak is over.
+        if (_isPlaying && _position > const Duration(seconds: 2)) {
+          _consecutiveStreamFailures = 0;
+        }
+        return;
+      }
+      final stalledFor =
+          DateTime.now().difference(_lastPlaybackProgressAt ?? DateTime.now());
+      final buffering = _inStreamSetup ||
+          _isLoading ||
+          (_useJustAudio &&
+              _justPlayer?.processingState ==
+                  ja.ProcessingState.buffering) ||
+          (_wantsPlayback && !_isPlaying && _errorMessage == null);
+      if (stalledFor >= StreamRecoveryPolicy.stallThreshold &&
+          buffering &&
+          _wantsPlayback &&
+          !_pausedByAudioFocus &&
+          !SleepTimerLogic.shouldStopAtTrackEnd(_sleepTimerMode)) {
+        timer.cancel();
+        final song = currentSong;
+        if (song != null && _canRecoverTrack(song)) {
+          unawaited(
+            _triggerStreamRecovery(
+              song,
+              gen,
+              error: 'stall watchdog: no progress',
+            ),
+          );
+        } else if (song != null) {
+          _handleFinalStreamFailure(
+            song,
+            gen,
+            error: 'stall watchdog: no progress',
+          );
+        }
+      }
+    });
   }
 
   /// If the user paused/stopped while this track was loading, finish the
@@ -3178,6 +3458,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     bool isRecovery = false,
     bool isCrossfade = false,
     Set<String> excludeClients = const {},
+    Duration resumePosition = Duration.zero,
   }) async {
     final song = currentSong;
     if (song == null) return;
@@ -3220,6 +3501,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
     if (!isRecovery) {
       _recoveryAttempts = 0;
       _failedClientsForTrack.clear();
+      _streamVideoIdOverride = null;
+      _triedAlternateVideoIds.clear();
+      _alternateSearchDone = false;
+      _autoSkipTimer?.cancel();
       _crossfadeTriggeredGen = -1;
       _autoplayFetchGen = -1;
     }
@@ -3229,7 +3514,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _pausedByAudioFocus = false;
     _isLoading = true;
     _errorMessage = null;
-    _position = Duration.zero;
+    _position = resumePosition;
+    // Watchdog arms once a source is set (below) or the engine
+    // reports buffering; the resolver phase is bounded by
+    // StreamRecoveryPolicy.resolverTimeout instead.
     _bufferedPosition = Duration.zero;
     _duration = Duration(seconds: song.durationSeconds ?? 0);
     if (!isRecovery) {
@@ -3375,11 +3663,11 @@ class DwaniPlayerProvider extends ChangeNotifier {
           };
 
       final infoFuture = resolver(
-        song.videoId,
+        _streamVideoIdOverride ?? song.videoId,
         quality: settings.audioQuality,
         forceRefresh: isRecovery,
         excludeClients: excludeClients,
-      );
+      ).timeout(StreamRecoveryPolicy.resolverTimeout);
       infoFuture.ignore();
 
       if (!isCrossfade) {
@@ -3472,8 +3760,15 @@ class DwaniPlayerProvider extends ChangeNotifier {
                 Uri.parse(sourceUrl),
                 headers: effectiveHeaders.isEmpty ? null : effectiveHeaders,
               );
+        _armStallWatchdog(gen);
         await _justPlayer!.setAudioSource(audioSource);
         if (_disposed || gen != _loadGeneration) return;
+        if (resumePosition > Duration.zero) {
+          try {
+            await _justPlayer!.seek(resumePosition);
+          } catch (_) {}
+          if (_disposed || gen != _loadGeneration) return;
+        }
         _inStreamSetup = false;
         _isLoading = false;
         notifyListeners();
@@ -3483,8 +3778,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
           _beginCrossfadeRamp(gen, _crossfadeFadeDuration);
         }
         unawaited(
-          _justPlayer!.play().catchError((Object _) {
-            _onStreamPlaybackFailure(song, gen);
+          _justPlayer!.play().catchError((Object e) {
+            _onStreamPlaybackFailure(song, gen, error: e);
           }),
         );
         unawaited(_prewarmNextTrack(_trackMetadataGen));
@@ -3503,6 +3798,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
             : info.url;
         if (_disposed || gen != _loadGeneration) return;
         _inStreamSetup = false;
+        _armStallWatchdog(gen);
         await _fallbackPlayer!.setSource(
           UrlSource(
             sourceUrl,
@@ -3511,6 +3807,12 @@ class DwaniPlayerProvider extends ChangeNotifier {
         );
         if (_disposed || gen != _loadGeneration) return;
         if (_honourPauseIntent()) return;
+        if (resumePosition > Duration.zero) {
+          try {
+            await _fallbackPlayer!.seek(resumePosition);
+          } catch (_) {}
+          if (_disposed || gen != _loadGeneration) return;
+        }
         await _fallbackPlayer!.resume();
         if (_disposed || gen != _loadGeneration) return;
         _isLoading = false;
@@ -3535,14 +3837,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
         _cancelCrossfade(stopOutgoing: true);
       }
       if (_canRecoverTrack(song)) {
-        await _triggerStreamRecovery(song, gen);
+        await _triggerStreamRecovery(song, gen, error: e);
         return;
       }
-      _isLoading = false;
-      _isPlaying = false;
-      _errorMessage = 'Unable to stream "${song.title}". Tap retry or skip.';
-      notifyListeners();
-      _syncBackgroundNotification();
+      _handleFinalStreamFailure(song, gen, error: e);
     } finally {
       if (gen == _loadGeneration) {
         _inStreamSetup = false;
@@ -3552,6 +3850,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> retryCurrent() async {
     _cancelSleepTimerForManualAction();
+    _autoSkipTimer?.cancel();
+    _consecutiveStreamFailures = 0;
     final song = currentSong;
     if (song != null) {
       LosslessModuleService.instance.invalidateStreamCache(song.videoId);

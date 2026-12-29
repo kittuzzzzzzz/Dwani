@@ -1619,7 +1619,8 @@ void main() {
     expect(calls2[1].excludeClients, isEmpty);
     expect(player.errorMessage, isNull);
 
-    // 3. Recovery attempt also fails -> stops after 1 retry and surfaces error message.
+    // 3. Recovery hops also fail (client exclusion, then alternate-upload
+    // stage) -> bounded retries, then surfaces error message.
     var calls3 = 0;
     player.debugStreamResolver = (
       vid, {
@@ -1637,7 +1638,7 @@ void main() {
     };
 
     await player.retryCurrent();
-    expect(calls3, 2);
+    expect(calls3, 3);
     expect(player.errorMessage, 'Unable to stream "KALYANI (Remix)". Tap retry or skip.');
     expect(player.isLoading, isFalse);
 
