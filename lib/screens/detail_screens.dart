@@ -23,6 +23,7 @@ import '../widgets/aurora_glass.dart';
 import '../widgets/lossless_module_dialog.dart';
 import '../widgets/mini_player.dart';
 import '../services/smart_downloads.dart';
+import '../services/smart_playlists.dart';
 import '../widgets/offline_banner.dart';
 import '../widgets/section_widgets.dart';
 import '../widgets/song_tile.dart';
@@ -38,6 +39,7 @@ class CollectionDetailScreen extends StatefulWidget {
   final String? browseId;
   final String? localPlaylistId;
   final bool isDownloads;
+  final SmartPlaylistKind? smartKind;
   final String title;
   final String subtitle;
   final String thumbnailUrl;
@@ -48,6 +50,7 @@ class CollectionDetailScreen extends StatefulWidget {
     this.browseId,
     this.localPlaylistId,
     this.isDownloads = false,
+    this.smartKind,
     required this.title,
     this.subtitle = '',
     this.thumbnailUrl = '',
@@ -91,6 +94,16 @@ class CollectionDetailScreen extends StatefulWidget {
   factory CollectionDetailScreen.downloads() => const CollectionDetailScreen._(
         isDownloads: true,
         title: 'Downloads',
+      );
+
+  /// Auto-updating smart playlist (On Repeat / Forgotten
+  /// Favourites): songs are recomputed from listening stats on every
+  /// rebuild, so the list reshapes itself as you listen.
+  factory CollectionDetailScreen.smart(SmartPlaylistKind kind) =>
+      CollectionDetailScreen._(
+        smartKind: kind,
+        title: kind.title,
+        subtitle: kind.description,
       );
 
   @override
@@ -150,8 +163,22 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
 
     final downloadedSongs =
         widget.isDownloads ? library.downloadedSongs : const <SongItem>[];
+    final smartEntries = widget.smartKind == null
+        ? const <SmartPlaylistEntry>[]
+        : library.smartPlaylist(widget.smartKind!);
+    final songs = widget.smartKind != null
+        ? smartEntries.map((e) => e.song).toList()
+        : widget.isDownloads
+            ? downloadedSongs
+            : (localPl?.songs ?? _remoteDetail?.tracks ?? widget.initialSongs ?? []);
     final displayTitle = localPl?.name ?? _remoteDetail?.title ?? widget.title;
-    final displaySubtitle = widget.isDownloads
+    final displaySubtitle = widget.smartKind != null
+        ? (songs.isEmpty
+            ? widget.smartKind!.description
+            : '${songs.length} ${songs.length == 1 ? 'track' : 'tracks'}'
+                ' • ${widget.smartKind!.description}'
+                ' • Updates automatically')
+        : widget.isDownloads
         ? (downloadedSongs.isEmpty
             ? 'No offline tracks saved yet'
             : '${downloadedSongs.length} offline ${downloadedSongs.length == 1 ? 'track' : 'tracks'} • ${DownloadedSong.formatByteSize(library.totalDownloadBytes)}')
@@ -160,16 +187,16 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
             : (_remoteDetail?.subtitle.isNotEmpty == true
                 ? _remoteDetail!.subtitle
                 : widget.subtitle);
-    final displayThumb = widget.isDownloads
+    final displayThumb = widget.smartKind != null
+        ? (songs.isNotEmpty ? songs.first.thumbnailUrl : '')
+        : widget.isDownloads
         ? (downloadedSongs.isNotEmpty ? downloadedSongs.first.thumbnailUrl : '')
         : localPl != null
             ? (localPl.songs.isNotEmpty ? localPl.songs.first.thumbnailUrl : '')
             : (_remoteDetail?.thumbnailUrl.isNotEmpty == true
                 ? _remoteDetail!.thumbnailUrl
                 : widget.thumbnailUrl);
-    final songs = widget.isDownloads
-        ? downloadedSongs
-        : (localPl?.songs ?? _remoteDetail?.tracks ?? widget.initialSongs ?? []);
+
     final isSaved = widget.browseId != null &&
         library.isCollectionSaved(widget.browseId!);
 
@@ -388,8 +415,41 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
                     ),
                   )
                 else if (songs.isEmpty)
-                  const SliverFillRemaining(
-                    child: Center(child: Text('No tracks found.')),
+                  SliverFillRemaining(
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              widget.smartKind ==
+                                      SmartPlaylistKind.forgottenFavourites
+                                  ? Icons.history_rounded
+                                  : widget.smartKind ==
+                                          SmartPlaylistKind.onRepeat
+                                      ? Icons.repeat_rounded
+                                      : Icons.music_off_rounded,
+                              size: 40,
+                              color: glass.accentPrimary,
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              widget.smartKind?.emptyMessage ??
+                                  'No tracks found.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 14,
+                                height: 1.45,
+                                color: isDark
+                                    ? Colors.white.withValues(alpha: 0.7)
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   )
                 else
                   SliverPadding(

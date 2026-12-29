@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../services/download_service.dart';
+import '../services/smart_playlists.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
@@ -766,6 +768,34 @@ class LibraryScreen extends StatelessWidget {
                     ),
                   ),
 
+                  // Smart playlists: derived from listening stats and
+                  // recomputed on every build, so they auto-update.
+                  _LibrarySectionHeader(
+                    title: 'Smart Playlists',
+                    isDark: isDark,
+                  ),
+                  for (final kind in SmartPlaylistKind.values)
+                    _SmartPlaylistCard(
+                      kind: kind,
+                      songs: library
+                          .smartPlaylist(kind)
+                          .map((e) => e.song)
+                          .toList(),
+                      isDark: isDark,
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                CollectionDetailScreen.smart(kind),
+                          ),
+                        );
+                      },
+                      onPlay: (songs) => player.playCollection(songs),
+                      onShuffle: (songs) =>
+                          player.playCollection(songs, shuffled: true),
+                    ),
+                  const SizedBox(height: 6),
+
                   // Quick-access 2x2 grid
                   GridView.count(
                     crossAxisCount: 2,
@@ -1210,6 +1240,125 @@ class _GlassPillButton extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SmartPlaylistCard extends StatelessWidget {
+  final SmartPlaylistKind kind;
+  final List<SongItem> songs;
+  final bool isDark;
+  final VoidCallback onTap;
+  final void Function(List<SongItem> songs) onPlay;
+  final void Function(List<SongItem> songs) onShuffle;
+
+  const _SmartPlaylistCard({
+    required this.kind,
+    required this.songs,
+    required this.isDark,
+    required this.onTap,
+    required this.onPlay,
+    required this.onShuffle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final glass = DwaniGlassTheme.of(context);
+    final isOnRepeat = kind == SmartPlaylistKind.onRepeat;
+    final gradient = isOnRepeat
+        ? [glass.accentSecondary, glass.accentTertiary]
+        : [glass.accentPrimary, glass.accentSecondary];
+    return AuroraGlassCard(
+      margin: const EdgeInsets.only(bottom: 12),
+      accentBorderColor: gradient.first.withValues(alpha: 0.30),
+      onTap: onTap,
+      child: ListTile(
+        leading: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            gradient: LinearGradient(colors: gradient),
+          ),
+          child: Icon(
+            isOnRepeat ? Icons.repeat_rounded : Icons.history_rounded,
+            color: Colors.white,
+            size: 22,
+          ),
+        ),
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(
+                kind.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                color: gradient.first.withValues(alpha: 0.16),
+                border: Border.all(
+                  color: gradient.first.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                'AUTO',
+                style: TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.8,
+                  color: gradient.first,
+                ),
+              ),
+            ),
+          ],
+        ),
+        subtitle: Text(
+          songs.isEmpty
+              ? '${kind.description} — nothing here yet, tap to see '
+                  'what it needs'
+              : '${songs.length} ${songs.length == 1 ? 'track' : 'tracks'}'
+                  ' • ${kind.description}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12,
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.62)
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        trailing: songs.isEmpty
+            ? const Icon(Icons.chevron_right_rounded)
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Shuffle ${kind.title}',
+                    icon: const Icon(Icons.shuffle_rounded, size: 20),
+                    onPressed: () => onShuffle(songs),
+                  ),
+                  IconButton(
+                    tooltip: 'Play ${kind.title}',
+                    icon: Icon(
+                      Icons.play_circle_fill_rounded,
+                      size: 28,
+                      color: gradient.first,
+                    ),
+                    onPressed: () => onPlay(songs),
+                  ),
+                ],
+              ),
       ),
     );
   }

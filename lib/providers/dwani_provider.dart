@@ -36,6 +36,7 @@ import '../services/smart_downloads.dart';
 import '../services/stream_recovery.dart';
 import '../services/shake_to_skip_service.dart';
 import '../services/sleep_timer.dart';
+import '../services/smart_playlists.dart';
 import '../services/spotify_service.dart';
 import '../services/wake_alarm.dart';
 import '../services/windows_audio_proxy.dart';
@@ -1095,6 +1096,25 @@ class DwaniLibraryProvider extends ChangeNotifier {
   }
 
   int get totalPlays => _playCounts.values.fold(0, (sum, v) => sum + v);
+
+  /// Smart playlists, recomputed from listening stats on every read
+  /// so they auto-update as songs are played/liked. Never stored.
+  List<SmartPlaylistEntry> smartPlaylist(SmartPlaylistKind kind) =>
+      SmartPlaylists.entries(
+        kind,
+        playEvents: _playEvents,
+        playCounts: _playCounts,
+        likedSongs: _likedSongs,
+        knownSongs: knownSongs,
+      );
+
+  List<SongItem> get onRepeatSongs =>
+      smartPlaylist(SmartPlaylistKind.onRepeat).map((e) => e.song).toList();
+
+  List<SongItem> get forgottenFavouriteSongs =>
+      smartPlaylist(SmartPlaylistKind.forgottenFavourites)
+          .map((e) => e.song)
+          .toList();
 
   bool isLiked(String videoId) => _likedSongs.any((s) => s.videoId == videoId);
 
