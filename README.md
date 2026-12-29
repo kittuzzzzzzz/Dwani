@@ -105,4 +105,4 @@ test/              Unit and widget tests
 
 ## License
 
-No license has been specified yet. All rights reserved by the author unless a license file is added.
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
