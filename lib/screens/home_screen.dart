@@ -12,6 +12,7 @@ import '../widgets/aurora_glass.dart';
 import '../widgets/offline_banner.dart';
 import '../widgets/song_tile.dart';
 import '../widgets/section_widgets.dart';
+import 'ai_dj_screen.dart';
 import 'detail_screens.dart';
 import 'ytm_signin_screen.dart';
 
@@ -359,6 +360,85 @@ class _HomeScreenState extends State<HomeScreen> {
                         },
                       );
                     },
+                  ),
+                ),
+              ),
+              // AI DJ entry
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+                  child: AuroraGlassCard(
+                    padding: EdgeInsets.zero,
+                    accentBorderColor:
+                        glass.accentPrimary.withValues(alpha: 0.45),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const AiDjScreen(),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 42,
+                              height: 42,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                gradient: LinearGradient(
+                                  colors: glass.activePillGradient,
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.graphic_eq_rounded,
+                                color: Colors.black,
+                                size: 22,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    context.watch<DwaniPlayerProvider>().isDjActive
+                                        ? 'AI DJ · ${context.watch<DwaniPlayerProvider>().djSession!.label}'
+                                        : 'AI DJ',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 15,
+                                      color: isDark ? Colors.white : null,
+                                    ),
+                                  ),
+                                  Text(
+                                    context.watch<DwaniPlayerProvider>().isDjActive
+                                        ? 'Session playing · tap for queue & feedback'
+                                        : 'Mood radio built from your taste',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: glass.subtleText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              color: glass.subtleText,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),

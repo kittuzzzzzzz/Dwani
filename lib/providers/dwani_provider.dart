@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/music_models.dart';
+import '../services/ai_dj.dart';
 import '../services/animated_cover_service.dart';
 import '../services/audio_visualizer_service.dart';
 import '../services/background_playback_service.dart';
@@ -1429,6 +1430,34 @@ class DwaniPlayerProvider extends ChangeNotifier {
   @visibleForTesting
   Future<List<SongItem>> Function(String videoId)? debugRadioFetcher;
 
+  // ---- AI DJ mood radio ----
+  // On-device DJ: prompt/mood understanding + YTM/JioSaavn search +
+  // taste ranking (see services/ai_dj.dart). No cloud AI involved.
+  static const _keyDjRecent = 'dwani_ai_dj_recent';
+  static const _keyDjFavourites = 'dwani_ai_dj_favourite_moods';
+  DjSession? _djSession;
+  bool _djBuilding = false;
+  bool _djFetchingMore = false;
+  String? _djError;
+  bool _djOfflineMoodMatched = true;
+  int _djFetchCount = 0;
+  List<DjSessionRecord> _djRecentSessions = [];
+  Set<String> _djFavouriteMoods = {};
+
+  DjSession? get djSession => _djSession;
+  bool get isDjActive => _djSession?.active ?? false;
+  bool get djBuilding => _djBuilding;
+  bool get djFetchingMore => _djFetchingMore;
+  String? get djError => _djError;
+  bool get djOfflineMoodMatched => _djOfflineMoodMatched;
+  List<DjSessionRecord> get djRecentSessions =>
+      List.unmodifiable(_djRecentSessions);
+  Set<String> get djFavouriteMoods => Set.unmodifiable(_djFavouriteMoods);
+
+  @visibleForTesting
+  Future<List<DjCandidate>> Function(DjPromptPlan plan)?
+      debugDjCandidateFetcher;
+
   @visibleForTesting
   static Duration computeEffectiveCrossfadeDuration({
     required Duration trackDuration,
@@ -1556,6 +1585,397 @@ class DwaniPlayerProvider extends ChangeNotifier {
     hw.onSkipPreviousRequested = skipPrevious;
     hw.onToggleLikeRequested = _handleWidgetToggleLike;
     unawaited(_syncHomeWidget(force: true));
+    unawaited(_loadDjPersistence());
+  }
+
+  Future<void> _loadDjPersistence() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawRecent = prefs.getString(_keyDjRecent);
+      if (rawRecent != null && rawRecent.isNotEmpty) {
+        _djRecentSessions = DjSessionRecord.decodeList(jsonDecode(rawRecent));
+      }
+      _djFavouriteMoods =
+          (prefs.getStringList(_keyDjFavourites) ?? const []).toSet();
+      if (!_disposed) notifyListeners();
+    } catch (_) {
+      // Corrupt DJ history must never break startup.
+    }
+  }
+
+  Future<void> toggleDjFavouriteMood(DjMood mood) async {
+    if (!_djFavouriteMoods.remove(mood.name)) {
+      _djFavouriteMoods.add(mood.name);
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_keyDjFavourites, _djFavouriteMoods.toList());
+  }
+
+  DjTasteProfile get _djTaste => DjTasteProfile.fromLibrary(
+        likedSongs: library.likedSongs,
+        history: library.history,
+        playCounts: library.playCounts,
+        playEvents: library.playEvents,
+        knownSongs: library.knownSongs,
+      );
+
+  /// Start an AI DJ session from a mood chip and/or free-text prompt.
+  /// Returns true when playback started. On failure [djError] explains
+  /// why (offline with no downloads, no results, network error).
+  Future<bool> startAiDj({String prompt = '', DjMood? mood}) async {
+    if (_djBuilding) return false;
+    _djBuilding = true;
+    _djError = null;
+    notifyListeners();
+    try {
+      final taste = _djTaste;
+      final plan = AiDjLogic.parsePrompt(
+        prompt,
+        mood: mood,
+        tasteLanguage: taste.languageHint,
+      );
+      final nowMs = _now().millisecondsSinceEpoch;
+      final feedback = DjFeedback();
+      List<SongItem> selected;
+      if (_isOffline) {
+        final result = DjRanker.rankDownloads(
+          library.downloadedSongs,
+          plan: plan,
+          taste: taste,
+          feedback: feedback,
+          nowMs: nowMs,
+        );
+        selected = result.songs;
+        _djOfflineMoodMatched = result.moodMatched;
+        if (selected.isEmpty) {
+          _djError =
+              'You are offline and have no downloads for the DJ to play. '
+              'Download some songs or turn off Offline Mode.';
+          return false;
+        }
+      } else {
+        _djOfflineMoodMatched = true;
+        final candidates = await _fetchDjCandidates(plan, taste);
+        if (_disposed) return false;
+        selected = DjRanker.select(
+          candidates,
+          plan: plan,
+          taste: taste,
+          feedback: feedback,
+          nowMs: nowMs,
+          limit: 25,
+        );
+        if (selected.isEmpty) {
+          _djError =
+              'The DJ could not find songs for that mood. '
+              'Try a different prompt.';
+          return false;
+        }
+      }
+
+      _cancelSleepTimerForManualAction();
+      _djFetchCount = 0;
+      _djSession = DjSession(
+        id: 'dj_$nowMs',
+        plan: plan,
+        startedAtMs: nowMs,
+        seedArtists: taste.topArtists.take(5).toList(),
+        feedback: feedback,
+        playedIds: [selected.first.videoId],
+      );
+      _shuffle = false;
+      _queue
+        ..clear()
+        ..addAll(selected);
+      _currentIndex = 0;
+      _syncQueueToHandler();
+      unawaited(_saveDjRecent(plan, nowMs));
+      await _startCurrentTrack();
+      return true;
+    } catch (_) {
+      _djError = 'The DJ hit a network problem. Check your connection '
+          'and try again.';
+      return false;
+    } finally {
+      _djBuilding = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> _saveDjRecent(DjPromptPlan plan, int nowMs) async {
+    final record = DjSessionRecord(
+      prompt: plan.prompt,
+      moodKey: plan.mood?.name,
+      startedAtMs: nowMs,
+    );
+    _djRecentSessions = [
+      record,
+      ..._djRecentSessions.where(
+        (r) => r.label.toLowerCase() != record.label.toLowerCase(),
+      ),
+    ].take(10).toList();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _keyDjRecent,
+        jsonEncode(_djRecentSessions.map((r) => r.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<List<DjCandidate>> _fetchDjCandidates(
+    DjPromptPlan plan,
+    DjTasteProfile taste,
+  ) async {
+    final debugFetcher = debugDjCandidateFetcher;
+    if (debugFetcher != null) return debugFetcher(plan);
+
+    final candidates = <DjCandidate>[];
+
+    Future<void> ytmSearch(int queryIndex) async {
+      try {
+        final results = await YtMusicService.instance.search(
+          plan.queries[queryIndex],
+          filter: SearchFilter.songs,
+          countryCode: settings.countryCode,
+        );
+        for (var i = 0; i < results.songs.length; i++) {
+          candidates.add(DjCandidate(
+            song: results.songs[i],
+            source: 'ytm-search',
+            queryIndex: queryIndex,
+            rankInQuery: i,
+          ));
+        }
+      } catch (_) {}
+    }
+
+    Future<void> jioSaavnDiscovery() async {
+      try {
+        final query =
+            plan.queries.length > 1 ? plan.queries[1] : plan.queries.first;
+        final tracks =
+            await JioSaavnService.instance.searchSongs(query, limit: 8);
+        // Match the top few to playable YTM tracks with the same
+        // scorer playlist import uses; unmatched ones are dropped.
+        for (final track in tracks.take(6)) {
+          try {
+            final results = await YtMusicService.instance.search(
+              track.searchQuery,
+              filter: SearchFilter.songs,
+              countryCode: settings.countryCode,
+            );
+            final match = PlaylistImportMatcher.match(
+              ImportSourceTrack(
+                sourceId: track.id,
+                title: track.title,
+                artists: track.artists,
+                album: track.album,
+                durationSeconds: track.durationSeconds,
+              ),
+              results.songs,
+            );
+            if (match.isMatched && match.best != null) {
+              candidates.add(DjCandidate(
+                song: match.best!,
+                source: 'jiosaavn',
+                queryIndex: 1,
+                rankInQuery: candidates.length,
+              ));
+            }
+          } catch (_) {}
+        }
+      } catch (_) {}
+    }
+
+    Future<void> radioSeed() async {
+      // Seed YTM radio from a familiar song by a top artist so the
+      // session has a personal anchor alongside search discovery.
+      SongItem? seed;
+      for (final s in [...library.likedSongs, ...library.history]) {
+        if (taste.artistWeight(s.artistText) >= 3) {
+          seed = s;
+          break;
+        }
+      }
+      seed ??= library.likedSongs.firstOrNull ?? library.history.firstOrNull;
+      if (seed == null) return;
+      try {
+        final tracks = await YtMusicService.instance.getRadioQueue(
+          seed.videoId,
+          countryCode: settings.countryCode,
+        );
+        for (var i = 0; i < tracks.length; i++) {
+          candidates.add(DjCandidate(
+            song: tracks[i],
+            source: 'ytm-radio',
+            queryIndex: 2,
+            rankInQuery: i,
+          ));
+        }
+      } catch (_) {}
+    }
+
+    await Future.wait([
+      for (var i = 0; i < plan.queries.length && i < 3; i++) ytmSearch(i),
+      jioSaavnDiscovery(),
+      radioSeed(),
+    ]);
+    return candidates;
+  }
+
+  /// Fetch and append the next batch for the active DJ session.
+  /// Called as the queue nears its end; respects offline mode and
+  /// never runs during stop-after-this-song (callers gate that).
+  Future<void> _appendDjTracks() async {
+    final session = _djSession;
+    if (session == null || !session.active || _djFetchingMore) return;
+    _djFetchingMore = true;
+    notifyListeners();
+    try {
+      final taste = _djTaste;
+      final nowMs = _now().millisecondsSinceEpoch;
+      final exclude = <String>{
+        ..._queue.map((s) => s.videoId),
+        ...session.playedIds,
+        ...session.feedback.skippedIds,
+      };
+      List<SongItem> fresh;
+      if (_isOffline) {
+        fresh = DjRanker.rankDownloads(
+          library.downloadedSongs,
+          plan: session.plan,
+          taste: taste,
+          feedback: session.feedback,
+          nowMs: nowMs,
+          limit: 15,
+        ).songs.where((s) => !exclude.contains(s.videoId)).toList();
+      } else {
+        _djFetchCount++;
+        final candidates = await _fetchDjCandidates(session.plan, taste);
+        if (_disposed || _djSession != session || !session.active) return;
+        fresh = DjRanker.select(
+          candidates,
+          plan: session.plan,
+          taste: taste,
+          feedback: session.feedback,
+          nowMs: nowMs,
+          excludeIds: exclude,
+          limit: 15,
+          jitterSeed: session.startedAtMs + _djFetchCount * 7919,
+        );
+      }
+      if (fresh.isNotEmpty && _djSession == session && session.active) {
+        _queue.addAll(fresh);
+        _syncQueueToHandler();
+        _syncBackgroundNotification();
+        unawaited(_prewarmNextTrack(_trackMetadataGen));
+      }
+    } catch (_) {
+      // A failed refill just lets the queue end normally.
+    } finally {
+      _djFetchingMore = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Rebuild the upcoming queue with fresh picks (current song keeps
+  /// playing). Feedback and played history are kept.
+  Future<bool> regenerateAiDj() async {
+    final session = _djSession;
+    if (session == null || !session.active || _djBuilding) return false;
+    _djBuilding = true;
+    notifyListeners();
+    try {
+      final taste = _djTaste;
+      final nowMs = _now().millisecondsSinceEpoch;
+      final exclude = <String>{
+        ...session.playedIds,
+        ...session.feedback.skippedIds,
+        if (currentSong != null) currentSong!.videoId,
+      };
+      List<SongItem> fresh;
+      if (_isOffline) {
+        fresh = DjRanker.rankDownloads(
+          library.downloadedSongs,
+          plan: session.plan,
+          taste: taste,
+          feedback: session.feedback,
+          nowMs: nowMs,
+          limit: 25,
+        ).songs.where((s) => !exclude.contains(s.videoId)).toList();
+      } else {
+        _djFetchCount++;
+        final candidates = await _fetchDjCandidates(session.plan, taste);
+        if (_disposed || _djSession != session) return false;
+        fresh = DjRanker.select(
+          candidates,
+          plan: session.plan,
+          taste: taste,
+          feedback: session.feedback,
+          nowMs: nowMs,
+          excludeIds: exclude,
+          limit: 25,
+          jitterSeed: nowMs,
+        );
+      }
+      if (fresh.isEmpty) {
+        _djError = 'No fresh picks found for this mood right now.';
+        return false;
+      }
+      _djError = null;
+      final keepUpTo = _currentIndex + 1;
+      _queue.removeRange(keepUpTo.clamp(0, _queue.length), _queue.length);
+      _queue.addAll(fresh);
+      _syncQueueToHandler();
+      _syncBackgroundNotification();
+      return true;
+    } catch (_) {
+      _djError = 'Could not refresh the DJ queue. Check your connection.';
+      return false;
+    } finally {
+      _djBuilding = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void djMoreLikeThis() {
+    final session = _djSession;
+    final song = currentSong;
+    if (session == null || song == null) return;
+    session.feedback.moreLikeThis(song.artistText);
+    notifyListeners();
+    // Pull the next batch in early so the boost shows up soon.
+    if (_queue.length - _currentIndex <= 6) {
+      unawaited(_appendDjTracks());
+    }
+  }
+
+  void djLessLikeThis() {
+    final session = _djSession;
+    final song = currentSong;
+    if (session == null || song == null) return;
+    session.feedback.lessLikeThis(song.artistText);
+    // Drop upcoming tracks by this artist; current song keeps playing
+    // until the user skips.
+    final artist =
+        DjTasteProfile.normalizeArtist(song.artistText.split(',').first);
+    for (var i = _queue.length - 1; i > _currentIndex; i--) {
+      final a = DjTasteProfile.normalizeArtist(
+        _queue[i].artistText.split(',').first,
+      );
+      if (a == artist) _queue.removeAt(i);
+    }
+    _syncQueueToHandler();
+    notifyListeners();
+  }
+
+  void endAiDj() {
+    if (_djSession == null) return;
+    _djSession!.active = false;
+    _djSession = null;
+    notifyListeners();
   }
 
   void _onExternalDepsChanged() {
@@ -1893,6 +2313,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
   Future<void> stopPlayback() async {
     _pausedByAudioFocus = false;
+    endAiDj();
     _clearSleepTimer();
     _wantsPlayback = false;
     // Invalidate any in-flight track load so it cannot start playing after
@@ -2160,9 +2581,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
       return;
     }
 
+    // AI DJ: keep the session fed as the queue nears its end,
+    // regardless of the autoplay setting (the session is the user's
+    // explicit request for continuous mood playback). The sleep
+    // end-of-song gate above already returned, so this never fights it.
+    if (isDjActive &&
+        _repeatMode != DwaniRepeatMode.one &&
+        _queue.length - _currentIndex <= 3 &&
+        remaining <= const Duration(seconds: 45)) {
+      unawaited(_appendDjTracks());
+    }
+
     // Prefetch similar tracks near the end of the queue when Autoplay is on
     // so playback continues (and can crossfade) without a gap.
-    if (!hasNext &&
+    if (!isDjActive &&
+        !hasNext &&
         _repeatMode == DwaniRepeatMode.off &&
         settings.autoplayEnabled &&
         _autoplayFetchGen != _loadGeneration &&
@@ -2492,6 +2925,15 @@ class DwaniPlayerProvider extends ChangeNotifier {
         await skipNext(manual: false);
         return;
       }
+      if (isDjActive && currentSong != null) {
+        final genBefore = _loadGeneration;
+        await _appendDjTracks();
+        if (_disposed || _loadGeneration != genBefore) return;
+        if (hasNext) {
+          await skipNext(manual: false);
+          return;
+        }
+      }
       if (settings.autoplayEnabled && currentSong != null) {
         final genBefore = _loadGeneration;
         await _appendRadioTracks(currentSong!.videoId);
@@ -2516,6 +2958,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
     int? index,
     bool autoFetchRadio = true,
   }) async {
+    // Playing something manually ends any AI DJ session.
+    endAiDj();
     _cancelSleepTimerForManualAction();
     if (newQueue != null && newQueue.isNotEmpty) {
       _queue
@@ -2548,6 +2992,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     bool shuffled = false,
   }) async {
     if (songs.isEmpty) return;
+    endAiDj();
     _cancelSleepTimerForManualAction();
     final list = List<SongItem>.from(songs);
     if (shuffled) {
@@ -2565,6 +3010,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> startRadio(SongItem song) async {
+    endAiDj();
     _cancelSleepTimerForManualAction();
     _queue
       ..clear()
@@ -3355,8 +3801,22 @@ class DwaniPlayerProvider extends ChangeNotifier {
       // completion pass manual: false so a duration fade continues
       // across the track boundary until the timer expires.
       _cancelSleepTimerForManualAction();
+      // AI DJ: an early manual skip is a dislike signal for this
+      // track (not the whole artist — that's "Less like this").
+      final session = _djSession;
+      final song = currentSong;
+      if (session != null && session.active && song != null &&
+          _position.inSeconds < 90) {
+        session.feedback.skippedIds.add(song.videoId);
+      }
     }
     _currentIndex = nextIdx;
+    final nextSong = currentSong;
+    final session = _djSession;
+    if (session != null && session.active && nextSong != null &&
+        !session.playedIds.contains(nextSong.videoId)) {
+      session.playedIds.add(nextSong.videoId);
+    }
     await _startCurrentTrack();
   }
 
@@ -3373,6 +3833,21 @@ class DwaniPlayerProvider extends ChangeNotifier {
     } else {
       await seekTo(Duration.zero);
     }
+  }
+
+  /// Jump to a queue position without replacing the queue. Unlike
+  /// [playCollection] this keeps an active AI DJ session alive.
+  Future<void> jumpToQueueIndex(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    _cancelSleepTimerForManualAction();
+    _currentIndex = index;
+    final session = _djSession;
+    final song = currentSong;
+    if (session != null && session.active && song != null &&
+        !session.playedIds.contains(song.videoId)) {
+      session.playedIds.add(song.videoId);
+    }
+    await _startCurrentTrack();
   }
 
   void toggleShuffle() {

@@ -141,6 +141,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         .select<DwaniPlayerProvider, SleepTimerMode>((p) => p.sleepTimerMode);
     final isSleepFading =
         context.select<DwaniPlayerProvider, bool>((p) => p.isSleepFading);
+    final djSessionLabel = context.select<DwaniPlayerProvider, String?>(
+      (p) => p.isDjActive ? 'AI DJ · ${p.djSession!.label}' : null,
+    );
     final sleepLabel = isSleepFading
         ? 'Sleep fading out…'
         : sleepTimerMode == SleepTimerMode.endOfTrack
@@ -271,6 +274,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   repeatMode: repeatMode,
                   errorMessage: errorMessage,
                   sleepLabel: sleepLabel,
+                  djLabel: djSessionLabel,
                   queueLength: queueLength,
                   hasNext: hasNext,
                   isLiked: isLiked,
@@ -290,6 +294,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   repeatMode: repeatMode,
                   errorMessage: errorMessage,
                   sleepLabel: sleepLabel,
+                  djLabel: djSessionLabel,
                   queueLength: queueLength,
                   hasNext: hasNext,
                   isLiked: isLiked,
@@ -315,6 +320,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required DwaniRepeatMode repeatMode,
     required String? errorMessage,
     required String? sleepLabel,
+    required String? djLabel,
     required int queueLength,
     required bool hasNext,
     required bool isLiked,
@@ -369,6 +375,20 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       color: Colors.white.withValues(alpha: 0.92),
                     ),
                   ),
+                  if (djLabel != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        djLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFFFFC94D),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
                   if (sleepLabel != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
@@ -1013,6 +1033,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required DwaniRepeatMode repeatMode,
     required String? errorMessage,
     required String? sleepLabel,
+    required String? djLabel,
     required int queueLength,
     required bool hasNext,
     required bool isLiked,
@@ -1021,8 +1042,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required DwaniLibraryProvider library,
     required DwaniSettingsProvider settings,
   }) {
-    final streamSub = sleepLabel != null
-        ? '// AUDIO_STREAM_01 • ${sleepLabel.toUpperCase()}'
+    final streamSub = djLabel != null
+        ? '// ${djLabel.toUpperCase()}${sleepLabel != null ? ' • ${sleepLabel.toUpperCase()}' : ''}'
+        : sleepLabel != null
+            ? '// AUDIO_STREAM_01 • ${sleepLabel.toUpperCase()}'
         : '// AUDIO_STREAM_01';
 
     final isCompact = MediaQuery.sizeOf(context).height < 640;
@@ -3413,8 +3436,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                 ),
                               ],
                             ),
-                            onTap: () =>
-                                p.playCollection(p.queue, startIndex: idx),
+                            onTap: () => p.isDjActive
+                                ? p.jumpToQueueIndex(idx)
+                                : p.playCollection(p.queue,
+                                    startIndex: idx),
                           ),
                         );
                       },
@@ -3557,6 +3582,44 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   );
                 },
               ),
+              if (player.isDjActive) ...[
+                ListTile(
+                  leading: const Icon(Icons.thumb_up_alt_outlined),
+                  title: const Text('AI DJ: More like this'),
+                  subtitle: Text('More ${song.artistText} in this session'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    player.djMoreLikeThis();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('DJ will play more like this'),
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.thumb_down_alt_outlined),
+                  title: const Text('AI DJ: Less like this'),
+                  subtitle: Text('Less ${song.artistText} in this session'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    player.djLessLikeThis();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('DJ will play less like this'),
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.stop_circle_outlined),
+                  title: const Text('End AI DJ session'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    player.endAiDj();
+                  },
+                ),
+              ],
               ListTile(
                 leading: const Icon(Icons.queue_music_rounded),
                 title: Text('Queue ($queueLength)'),

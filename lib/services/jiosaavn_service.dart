@@ -804,6 +804,38 @@ class JioSaavnService {
     );
   }
 
+  /// Best-effort public song search (no sign-in needed). Used by the
+  /// AI DJ as a discovery source; results are matched to playable
+  /// YouTube Music tracks before they enter a queue. Returns an empty
+  /// list on any failure instead of throwing.
+  Future<List<JioSaavnTrackItem>> searchSongs(
+    String query, {
+    int limit = 10,
+    String? cookie,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    try {
+      final decoded = await _apiGet(
+        'search.getResults',
+        params: {'q': q, 'p': '1', 'n': '$limit'},
+        cookie: cookie,
+      );
+      final rawList = decoded is Map<String, dynamic>
+          ? (decoded['results'] ?? decoded['songs'] ?? decoded['data'])
+          : decoded;
+      if (rawList is! List) return const [];
+      return rawList
+          .whereType<Map<String, dynamic>>()
+          .map(parseTrackJson)
+          .whereType<JioSaavnTrackItem>()
+          .take(limit)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   void dispose() {
     _client.close();
   }

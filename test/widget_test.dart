@@ -3879,6 +3879,13 @@ void main() {
     expect(cyberGlass.isDark, isTrue);
 
     expect(find.textContaining('Good '), findsOneWidget);
+    expect(find.text('AI DJ'), findsOneWidget);
+    // The AI DJ card pushes the feed down; scroll it into view.
+    await tester.drag(
+      find.byType(CustomScrollView),
+      const Offset(0, -160),
+    );
+    await tester.pump();
     expect(find.text('For You'), findsOneWidget);
     expect(find.text(' // CYBER_PULSE'), findsOneWidget);
     expect(find.text('Matrix Rhythm'), findsOneWidget);
