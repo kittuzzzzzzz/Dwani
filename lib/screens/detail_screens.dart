@@ -5,6 +5,9 @@ import 'audio_pipeline_screen.dart';
 
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
+import '../providers/wake_alarm_provider.dart';
+import '../services/wake_alarm.dart';
+import 'wake_alarm_screen.dart';
 import '../services/app_update_service.dart';
 import '../services/download_service.dart';
 import '../services/home_layout.dart';
@@ -812,6 +815,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final spotify = maybeWatchSpotify(context);
     final player = context.watch<DwaniPlayerProvider>();
     final smart = maybeWatchSmartDownloads(context);
+    DwaniWakeAlarmProvider? wakeAlarm;
+    try {
+      wakeAlarm = context.watch<DwaniWakeAlarmProvider>();
+    } on ProviderNotFoundException {
+      wakeAlarm = null;
+    }
     final messenger = ScaffoldMessenger.of(context);
 
     final showAccount = _matchesQuery([
@@ -823,6 +832,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Account',
       'Sign In',
       'Sign Out',
+    ]);
+    final showWakeAlarm = _matchesQuery([
+      'Wake-up Alarm',
+      'Wake Up',
+      'Alarm',
+      'Snooze',
+      'Fade-in',
+      'Fade In',
+      'Morning',
+      'Radio Alarm',
+      'AI DJ Alarm',
     ]);
     final showPlayback = _matchesQuery([
       'Playback',
@@ -1468,6 +1488,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   ),
                                 ),
                               ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                      ],
+
+                      // WAKE-UP ALARM
+                      if (showWakeAlarm) ...[
+                        _SettingsSectionHeader(
+                          title: 'Wake-up Alarm',
+                          isDark: isDark,
+                        ),
+                        _SettingsGlassCard(
+                          isDark: isDark,
+                          child: Column(
+                            children: [
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Wake-up Alarm',
+                                subtitle: wakeAlarm == null ||
+                                        !wakeAlarm.config.enabled
+                                    ? 'Off · wake to a playlist, Liked Songs, downloads, AI DJ or radio'
+                                    : 'Next: ${wakeAlarm.nextAlarmLabel ?? WakeAlarmLogic.formatTime(wakeAlarm.config.hour, wakeAlarm.config.minute)} · ${wakeAlarm.config.sourceLabel}',
+                                trailingValue:
+                                    wakeAlarm?.config.enabled == true
+                                        ? WakeAlarmLogic.formatTime(
+                                            wakeAlarm!.config.hour,
+                                            wakeAlarm.config.minute,
+                                          )
+                                        : 'Off',
+                                showChevron: true,
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const WakeAlarmScreen(),
+                                    ),
+                                  );
+                                },
+                              ),
                             ],
                           ),
                         ),

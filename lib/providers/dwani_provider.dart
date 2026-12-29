@@ -37,6 +37,7 @@ import '../services/stream_recovery.dart';
 import '../services/shake_to_skip_service.dart';
 import '../services/sleep_timer.dart';
 import '../services/spotify_service.dart';
+import '../services/wake_alarm.dart';
 import '../services/windows_audio_proxy.dart';
 import '../services/ytmusic_service.dart';
 import '../theme/dwani_theme.dart';
@@ -1797,6 +1798,28 @@ class DwaniPlayerProvider extends ChangeNotifier {
   bool get isLiveRadio => _liveStation != null;
   RadioStation? get liveStation => _liveStation;
 
+  // ---- Wake-up alarm playback ----
+  // The alarm borrows the player like live radio does: the queue the
+  // user had is saved before the alarm source starts and restored
+  // (paused) on snooze/dismiss, so an alarm never destroys a queue.
+  // Fade-in is a gain multiplier composed with user volume, sleep
+  // fade and normalization — the user's volume is never mutated.
+  bool _alarmPlaybackActive = false;
+  bool _alarmInternalStart = false;
+  Timer? _alarmFadeTimer;
+  double _alarmFadeGain = 1.0;
+  List<SongItem>? _savedQueueBeforeAlarm;
+  int _savedIndexBeforeAlarm = -1;
+  Set<String> _savedAutoplayIdsBeforeAlarm = {};
+  bool _savedShuffleBeforeAlarm = false;
+  DwaniRepeatMode _savedRepeatBeforeAlarm = DwaniRepeatMode.off;
+  DjSession? _savedDjSessionBeforeAlarm;
+
+  bool get isWakeAlarmPlaybackActive => _alarmPlaybackActive;
+
+  @visibleForTesting
+  double get debugAlarmFadeGain => _alarmFadeGain;
+
   /// ICY stream title ("Artist - Song") when the station sends one.
   String? get liveNowPlaying => _liveNowPlaying;
 
@@ -2128,6 +2151,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   /// why (offline with no downloads, no results, network error).
   Future<bool> startAiDj({String prompt = '', DjMood? mood}) async {
     if (_djBuilding) return false;
+    _supersedeWakeAlarmPlayback();
     _djBuilding = true;
     _djError = null;
     notifyListeners();
@@ -2655,12 +2679,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
         userVolume: _volume,
         sleepFadeGain: _sleepFadeGain,
         normalizationGainDb: _appliedNormGainDb,
+        alarmFadeGain: _alarmFadeGain,
       );
 
   double get _outgoingEffectiveVolume => LoudnessNormalization.composeVolume(
         userVolume: _volume,
         sleepFadeGain: _sleepFadeGain,
         normalizationGainDb: _outgoingNormGainDb,
+        alarmFadeGain: _alarmFadeGain,
       );
   AudioStreamInfo? get activeStreamInfo => _activeStreamInfo;
   bool get isCrossfading => _isCrossfading;
@@ -2752,6 +2778,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
                       userVolume: min(_volume, 0.3),
                       sleepFadeGain: _sleepFadeGain,
                       normalizationGainDb: _appliedNormGainDb,
+                      alarmFadeGain: _alarmFadeGain,
                     ),
                   ),
                 );
@@ -3543,6 +3570,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     int? index,
     bool autoFetchRadio = true,
   }) async {
+    _supersedeWakeAlarmPlayback();
     // Playing something manually ends any AI DJ session.
     endAiDj();
     _exitLiveRadioForQueuePlayback();
@@ -3588,6 +3616,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     bool autoPlay = true,
   }) async {
     if (songs.isEmpty) return;
+    _supersedeWakeAlarmPlayback();
     endAiDj();
     _exitLiveRadioForQueuePlayback();
     _cancelSleepTimerForManualAction();
@@ -3611,6 +3640,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   Future<void> startRadio(SongItem song) async {
+    _supersedeWakeAlarmPlayback();
     endAiDj();
     _exitLiveRadioForQueuePlayback();
     _cancelSleepTimerForManualAction();
@@ -3637,6 +3667,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     RadioStation station, {
     Future<String?> Function(RadioStation station)? clickRegistrar,
   }) async {
+    _supersedeWakeAlarmPlayback();
     endAiDj();
     _cancelSleepTimerForManualAction();
     if (!isLiveRadio) {
@@ -3733,6 +3764,264 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _savedIndexBeforeRadio = -1;
     _savedAutoplayIdsBeforeRadio = {};
     _duration = Duration.zero;
+  }
+
+  // ==================== WAKE-UP ALARM PLAYBACK ====================
+
+  /// Manual playback while the alarm is ringing supersedes the alarm:
+  /// the saved pre-alarm queue is dropped so a later dismiss cannot
+  /// restore over what the user deliberately started. Internal alarm
+  /// source starts set [_alarmInternalStart] and are exempt.
+  void _supersedeWakeAlarmPlayback() {
+    if (!_alarmPlaybackActive || _alarmInternalStart) return;
+    _alarmPlaybackActive = false;
+    _alarmFadeTimer?.cancel();
+    _alarmFadeTimer = null;
+    _alarmFadeGain = 1.0;
+    _savedQueueBeforeAlarm = null;
+    _savedIndexBeforeAlarm = -1;
+    _savedAutoplayIdsBeforeAlarm = {};
+    _savedDjSessionBeforeAlarm = null;
+    _applyEffectiveVolume();
+  }
+
+  /// Sleep-timer state snapshot so alarm start/stop can preserve an
+  /// armed timer exactly: the source-start paths cancel a fading or
+  /// end-of-track timer as a "manual action", but the alarm is not
+  /// the user taking control — a sleep timer they set must still stop
+  /// playback (including alarm playback) when it expires.
+  ({SleepTimerMode mode, DateTime? deadline, Duration? duration})
+  _captureSleepTimer() => (
+    mode: _sleepTimerMode,
+    deadline: _sleepDeadline,
+    duration: _sleepTimerDuration,
+  );
+
+  void _restoreSleepTimer(
+    ({SleepTimerMode mode, DateTime? deadline, Duration? duration}) saved,
+  ) {
+    switch (saved.mode) {
+      case SleepTimerMode.off:
+        break;
+      case SleepTimerMode.endOfTrack:
+        if (_sleepTimerMode != SleepTimerMode.endOfTrack) {
+          setSleepTimerEndOfTrack();
+        }
+      case SleepTimerMode.duration:
+        final deadline = saved.deadline;
+        if (deadline == null) break;
+        final remaining = deadline.difference(_now());
+        if (remaining <= Duration.zero) {
+          // Expired while the alarm was starting: honour it now.
+          setSleepTimer(const Duration(milliseconds: 1));
+        } else if (_sleepDeadline != deadline) {
+          setSleepTimer(remaining);
+        }
+    }
+  }
+
+  /// Starts the alarm source with fade-in, saving the current queue
+  /// for [stopWakeAlarmPlayback] to restore. Returns null when
+  /// playback started, or a user-facing reason when nothing could
+  /// play (the ringing UI still shows — an alarm must never fail
+  /// silently). Falls back downloads → liked → history when the
+  /// chosen source is empty or unreachable, because waking up to
+  /// *something* beats waking up to an error.
+  Future<String?> startWakeAlarmPlayback(WakeAlarmConfig config) async {
+    if (_alarmPlaybackActive) return null;
+    final sleep = _captureSleepTimer();
+    // If live radio was playing, the queue worth restoring is the one
+    // saved before tuning in, not the station pseudo-track.
+    _savedQueueBeforeAlarm = List.of(
+      isLiveRadio ? (_savedQueueBeforeRadio ?? const <SongItem>[]) : _queue,
+    );
+    _savedIndexBeforeAlarm = isLiveRadio
+        ? _savedIndexBeforeRadio
+        : _currentIndex;
+    _savedAutoplayIdsBeforeAlarm = Set.of(
+      isLiveRadio ? _savedAutoplayIdsBeforeRadio : _autoplayQueueIds,
+    );
+    _savedShuffleBeforeAlarm = _shuffle;
+    _savedRepeatBeforeAlarm = _repeatMode;
+    _savedDjSessionBeforeAlarm = _djSession;
+    _alarmPlaybackActive = true;
+    _alarmInternalStart = true;
+    _alarmFadeGain = config.fadeInMinutes > 0 ? 0.0 : 1.0;
+    _applyEffectiveVolume();
+    String? error;
+    try {
+      error = await _startAlarmSource(config);
+      if (error != null) {
+        error = await _startAlarmFallback(config) ?? error;
+      }
+    } catch (_) {
+      error =
+          await _startAlarmFallback(config) ??
+          'The alarm could not start playback.';
+    } finally {
+      _alarmInternalStart = false;
+    }
+    _restoreSleepTimer(sleep);
+    if (error == null) {
+      _startAlarmFadeIn(config.fadeInMinutes);
+    } else {
+      _alarmFadeGain = 1.0;
+      _applyEffectiveVolume();
+    }
+    notifyListeners();
+    return error;
+  }
+
+  Future<String?> _startAlarmSource(WakeAlarmConfig config) async {
+    switch (config.sourceType) {
+      case WakeAlarmSourceType.playlist:
+        LocalPlaylist? playlist;
+        for (final pl in library.playlists) {
+          if (pl.id == config.playlistId) playlist = pl;
+        }
+        final songs = playlist?.songs ?? const <SongItem>[];
+        if (songs.isEmpty) {
+          return 'The alarm playlist is empty or was deleted.';
+        }
+        await playCollection(songs, shuffled: true);
+        return null;
+      case WakeAlarmSourceType.liked:
+        if (library.likedSongs.isEmpty) {
+          return 'You have no Liked Songs for the alarm to play.';
+        }
+        await playCollection(library.likedSongs, shuffled: true);
+        return null;
+      case WakeAlarmSourceType.downloads:
+        if (library.downloadedSongs.isEmpty) {
+          return 'You have no downloads for the alarm to play.';
+        }
+        await playCollection(library.downloadedSongs, shuffled: true);
+        return null;
+      case WakeAlarmSourceType.aiDjMood:
+        final ok = await startAiDj(mood: config.mood ?? DjMood.happy);
+        return ok ? null : (_djError ?? 'AI DJ could not start.');
+      case WakeAlarmSourceType.radioStation:
+        final station = config.station;
+        if (station == null) return 'The alarm radio station is missing.';
+        await playLiveStation(station);
+        return _errorMessage;
+    }
+  }
+
+  /// Last-resort alarm audio from whatever is on the device. Returns
+  /// null when a fallback started.
+  Future<String?> _startAlarmFallback(WakeAlarmConfig config) async {
+    final candidates = <List<SongItem>>[
+      if (config.sourceType != WakeAlarmSourceType.downloads)
+        library.downloadedSongs,
+      if (config.sourceType != WakeAlarmSourceType.liked) library.likedSongs,
+      library.history,
+    ];
+    for (final songs in candidates) {
+      if (songs.isEmpty) continue;
+      try {
+        await playCollection(songs, shuffled: true);
+        return null;
+      } catch (_) {
+        continue;
+      }
+    }
+    return 'Nothing to play: add Liked Songs or downloads, or pick '
+        'another alarm source.';
+  }
+
+  void _startAlarmFadeIn(int fadeInMinutes) {
+    _alarmFadeTimer?.cancel();
+    _alarmFadeTimer = null;
+    if (fadeInMinutes <= 0) {
+      _alarmFadeGain = 1.0;
+      _applyEffectiveVolume();
+      return;
+    }
+    final total = Duration(minutes: fadeInMinutes);
+    final startedAt = _now();
+    _alarmFadeGain = 0.0;
+    _applyEffectiveVolume();
+    _alarmFadeTimer = Timer.periodic(const Duration(milliseconds: 250), (
+      timer,
+    ) {
+      if (_disposed || !_alarmPlaybackActive) {
+        timer.cancel();
+        return;
+      }
+      final elapsed = _now().difference(startedAt);
+      _alarmFadeGain = WakeAlarmLogic.fadeInGain(
+        elapsed: elapsed,
+        fadeDuration: total,
+      );
+      _applyEffectiveVolume();
+      if (elapsed >= total) {
+        timer.cancel();
+        if (identical(_alarmFadeTimer, timer)) _alarmFadeTimer = null;
+        _alarmFadeGain = 1.0;
+        _applyEffectiveVolume();
+        notifyListeners();
+      }
+    });
+  }
+
+  /// Stops alarm playback (snooze or dismiss) and restores the queue
+  /// that was there before the alarm, paused — the same contract as
+  /// [stopLiveRadio]. An armed sleep timer is preserved.
+  Future<void> stopWakeAlarmPlayback() async {
+    if (!_alarmPlaybackActive) return;
+    final sleep = _captureSleepTimer();
+    _alarmPlaybackActive = false;
+    _alarmFadeTimer?.cancel();
+    _alarmFadeTimer = null;
+    _alarmFadeGain = 1.0;
+    endAiDj();
+    if (isLiveRadio) {
+      await stopLiveRadio();
+    }
+    _wantsPlayback = false;
+    _loadGeneration++;
+    _inStreamSetup = false;
+    _cancelCrossfade(stopOutgoing: true);
+    _cancelStallWatchdog();
+    _isLoading = false;
+    _isPlaying = false;
+    _errorMessage = null;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _lyrics = null;
+    _animatedCoverArt = null;
+    final saved = _savedQueueBeforeAlarm ?? const <SongItem>[];
+    _queue
+      ..clear()
+      ..addAll(saved);
+    _currentIndex = saved.isEmpty
+        ? -1
+        : _savedIndexBeforeAlarm.clamp(0, saved.length - 1);
+    _autoplayQueueIds
+      ..clear()
+      ..addAll(_savedAutoplayIdsBeforeAlarm);
+    _shuffle = _savedShuffleBeforeAlarm;
+    _repeatMode = _savedRepeatBeforeAlarm;
+    _djSession = _savedDjSessionBeforeAlarm;
+    _savedQueueBeforeAlarm = null;
+    _savedIndexBeforeAlarm = -1;
+    _savedAutoplayIdsBeforeAlarm = {};
+    _savedDjSessionBeforeAlarm = null;
+    if (_useJustAudio) {
+      await _justPlayer?.stop();
+    } else {
+      await _fallbackPlayer?.stop();
+    }
+    _applyEffectiveVolume();
+    final restored = currentSong;
+    if (restored != null) {
+      DwaniAudioHandler.instance?.updateNowPlaying(restored);
+    }
+    _syncQueueToHandler();
+    _restoreSleepTimer(sleep);
+    notifyListeners();
+    _syncBackgroundNotification();
   }
 
   Future<void> _startLiveStream() async {
@@ -5461,6 +5750,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
     }
     _shakeSkipController.close();
     _loadGeneration++;
+    _alarmFadeTimer?.cancel();
+    _alarmFadeTimer = null;
+    _alarmFadeGain = 1.0;
     _sleepTimer?.cancel();
     _sleepTicker?.cancel();
     // The audio-handler player can outlive this provider; never leave

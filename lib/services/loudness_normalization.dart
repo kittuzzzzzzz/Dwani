@@ -93,9 +93,13 @@ abstract final class LoudnessNormalization {
     required double userVolume,
     required double sleepFadeGain,
     required double normalizationGainDb,
+    double alarmFadeGain = 1.0,
   }) {
     final composed =
-        userVolume * sleepFadeGain * dbToLinear(normalizationGainDb);
+        userVolume *
+        sleepFadeGain *
+        alarmFadeGain *
+        dbToLinear(normalizationGainDb);
     if (!composed.isFinite) return 0.0;
     return composed.clamp(0.0, 1.0).toDouble();
   }

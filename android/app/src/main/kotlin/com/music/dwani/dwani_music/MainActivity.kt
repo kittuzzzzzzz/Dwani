@@ -43,6 +43,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         private const val SHAKE_CHANNEL = "com.music.dwani.dwani_music/shake_detector"
         private const val VISUALIZER_CHANNEL = "com.music.dwani.dwani_music/visualizer"
         private const val APP_UPDATER_CHANNEL = "com.music.dwani.dwani_music/app_updater"
+        private const val WAKE_ALARM_CHANNEL = "com.music.dwani.dwani_music/wake_alarm"
         private const val UPDATE_NOTIFICATION_CHANNEL_ID = "dwani_app_updates"
         private const val UPDATE_PROGRESS_CHANNEL_ID = "dwani_app_updates_progress"
         private const val UPDATE_NOTIFICATION_ID = 4901
@@ -71,6 +72,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
     private var shakeChannel: MethodChannel? = null
     private var widgetChannel: MethodChannel? = null
     private var updaterChannel: MethodChannel? = null
+    private var wakeAlarmChannel: MethodChannel? = null
     private var pendingOpenUpdateSheet: Boolean = false
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
@@ -306,6 +308,83 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
             DwaniWidgetBridge.handleMethodCall(this, call, result)
         }
 
+
+        val wakeAlarmMethodChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            WAKE_ALARM_CHANNEL,
+        )
+        wakeAlarmChannel = wakeAlarmMethodChannel
+        wakeAlarmMethodChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "schedule" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    WakeAlarmScheduler.saveSpec(
+                        this,
+                        enabled = enabled,
+                        hour = call.argument<Int>("hour") ?: 7,
+                        minute = call.argument<Int>("minute") ?: 0,
+                        repeatDays = call.argument<List<Int>>("repeatDays")
+                            ?: emptyList(),
+                        snoozeMinutes = call.argument<Int>("snoozeMinutes") ?: 5,
+                        title = call.argument<String>("title") ?: "Wake up",
+                        body = call.argument<String>("body") ?: "",
+                    )
+                    if (enabled) {
+                        WakeAlarmScheduler.scheduleNext(this)
+                    } else {
+                        WakeAlarmScheduler.cancel(this)
+                    }
+                    result.success(WakeAlarmScheduler.status(this))
+                }
+                "cancel" -> {
+                    WakeAlarmScheduler.cancel(this)
+                    result.success(true)
+                }
+                "snooze" -> {
+                    WakeAlarmScheduler.snooze(
+                        this,
+                        call.argument<Int>("minutes") ?: 5,
+                    )
+                    result.success(true)
+                }
+                "acknowledge" -> {
+                    val triggerMs = (call.argument<Number>("triggerAtMs")
+                        ?.toLong()) ?: 0L
+                    WakeAlarmScheduler.acknowledge(this, triggerMs)
+                    result.success(true)
+                }
+                "consumePending" -> {
+                    result.success(WakeAlarmScheduler.consumePending(this))
+                }
+                "status" -> result.success(WakeAlarmScheduler.status(this))
+                "requestNotificationPermission" -> {
+                    if (hasPostNotificationPermission()) {
+                        result.success(true)
+                    } else if (pendingNotificationPermissionResult != null) {
+                        result.success(false)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pendingNotificationPermissionResult = result
+                        requestPermissions(
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            NOTIFICATION_PERMISSION_REQUEST,
+                        )
+                    } else {
+                        result.success(true)
+                    }
+                }
+                "openExactAlarmSettings" -> {
+                    result.success(openExactAlarmSettings())
+                }
+                "openNotificationSettings" -> {
+                    result.success(openNotificationSettings())
+                }
+                "openFullScreenIntentSettings" -> {
+                    result.success(openFullScreenIntentSettings())
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         captureUpdateSheetExtra(intent)
 
         val appUpdaterChannel = MethodChannel(
@@ -370,6 +449,79 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         setIntent(intent)
         if (captureUpdateSheetExtra(intent)) {
             updaterChannel?.invokeMethod("openUpdateSheet", null)
+        }
+        if (intent.getBooleanExtra(WakeAlarmScheduler.EXTRA_OPEN_ALARM, false)) {
+            // The pending firing also stays stored for consumePending;
+            // Dart de-dupes by trigger timestamp.
+            wakeAlarmChannel?.invokeMethod(
+                "onAlarmEvent",
+                mapOf(
+                    "action" to "fire",
+                    "triggerAtMs" to intent.getLongExtra(
+                        WakeAlarmScheduler.EXTRA_TRIGGER_MS,
+                        0L,
+                    ),
+                    "firedAtMs" to System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    private fun openExactAlarmSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        return try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+            true
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                })
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    private fun openNotificationSettings(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    },
+                )
+            } else {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    },
+                )
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun openFullScreenIntentSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return false
+        return try {
+            startActivity(
+                Intent(
+                    "android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT",
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+            true
+        } catch (_: Throwable) {
+            openNotificationSettings()
         }
     }
 
@@ -497,6 +649,8 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         widgetChannel = null
         updaterChannel?.setMethodCallHandler(null)
         updaterChannel = null
+        wakeAlarmChannel?.setMethodCallHandler(null)
+        wakeAlarmChannel = null
         unregisterShakeSensor()
         stopNativeVisualizer()
         releaseAllVirtualizers()
