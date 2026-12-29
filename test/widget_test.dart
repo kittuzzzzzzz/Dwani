@@ -3336,8 +3336,8 @@ void main() {
     // Clear search and scroll to footer
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('Dwani v1.0.6'), 220);
-    expect(find.text('Dwani v1.0.6'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Dwani v1.1.0'), 220);
+    expect(find.text('Dwani v1.1.0'), findsOneWidget);
   });
 
   testWidgets('All UI screens render dark aurora glassmorphism containers under DwaniTheme.dark',
