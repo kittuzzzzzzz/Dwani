@@ -108,7 +108,7 @@ class DwaniApp extends StatelessWidget {
       child: Consumer<DwaniSettingsProvider>(
         builder: (context, settingsProvider, _) {
           return MaterialApp(
-            title: 'Dwani',
+            title: 'Spotune',
             debugShowCheckedModeBanner: false,
             theme: DwaniTheme.buildTheme(settingsProvider.themeMode),
             home: const MainShell(),

@@ -92,7 +92,7 @@ Future<void> showStartupUpdateDialog(
                 Text(
                   release.releaseNotes.isNotEmpty
                       ? release.releaseNotes
-                      : 'A newer version of Dwani is ready to install.',
+                      : 'A newer version of Spotune is ready to install.',
                   style: theme.textTheme.bodySmall?.copyWith(
                     height: 1.45,
                     color: isDark
@@ -336,7 +336,7 @@ class AppUpdateSheet extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            'Point Dwani to a GitHub repository (e.g. owner/dwani-music) or a JSON update manifest URL to check, download, and install updates right inside the app.',
+            'Point Spotune to a GitHub repository (e.g. owner/dwani-music) or a JSON update manifest URL to check, download, and install updates right inside the app.',
             style: theme.textTheme.bodySmall?.copyWith(
               height: 1.4,
               color: isDark
@@ -378,7 +378,7 @@ class AppUpdateSheet extends StatelessWidget {
           const SizedBox(width: 14),
           const Expanded(
             child: Text(
-              'Checking for the latest Dwani release...',
+              'Checking for the latest Spotune release...',
               style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
           ),
@@ -635,7 +635,7 @@ class AppUpdateSheet extends StatelessWidget {
                   SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Allow "Install unknown apps" for Dwani in Android Settings to finish installing.',
+                      'Allow "Install unknown apps" for Spotune in Android Settings to finish installing.',
                       style: TextStyle(fontSize: 12),
                     ),
                   ),
@@ -740,7 +740,7 @@ class AppUpdateSheet extends StatelessWidget {
       children: [
         Text(
           updater.status == AppUpdateStatus.upToDate
-              ? 'Dwani is up to date'
+              ? 'Spotune is up to date'
               : 'Ready to check for updates',
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
         ),

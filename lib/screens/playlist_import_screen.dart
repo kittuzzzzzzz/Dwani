@@ -487,7 +487,7 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
       children: [
         Text(
-          'Bring a playlist from another app. Dwani matches each track '
+          'Bring a playlist from another app. Spotune matches each track '
           'to a playable song and saves it as a local playlist.',
           style: TextStyle(
             color: glass.isDark

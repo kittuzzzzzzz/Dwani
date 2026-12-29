@@ -367,7 +367,7 @@ class LosslessModuleService {
     const probeSong = SongItem(
       videoId: 'dwani_probe',
       title: 'Test',
-      artists: [ArtistRef(name: 'Dwani')],
+      artists: [ArtistRef(name: 'Spotune')],
       thumbnailUrl: '',
     );
     final prev = _endpointUrl;

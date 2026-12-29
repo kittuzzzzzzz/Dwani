@@ -360,7 +360,7 @@ class _SpotifySignInScreenState extends State<SpotifySignInScreen> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Authorize Dwani with your Spotify account to sync playlists, Liked Songs, and search tracks.',
+                                'Authorize Spotune with your Spotify account to sync playlists, Liked Songs, and search tracks.',
                                 textAlign: TextAlign.center,
                                 style: theme.textTheme.bodyMedium?.copyWith(
                                   color: glass.subtleText,

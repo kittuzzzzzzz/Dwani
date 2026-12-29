@@ -341,7 +341,7 @@ class _JioSaavnSignInScreenState extends State<JioSaavnSignInScreen> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Sign in to your JioSaavn account to sync and play your playlists and Liked Songs in Dwani.',
+                                'Sign in to your JioSaavn account to sync and play your playlists and Liked Songs in Spotune.',
                                 textAlign: TextAlign.center,
                                 style: theme.textTheme.bodyMedium?.copyWith(
                                   color: glass.subtleText,

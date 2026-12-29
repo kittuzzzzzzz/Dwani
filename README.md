@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="assets/images/dwani_logo.png" alt="Dwani logo" width="120" />
+<img src="assets/images/dwani_logo.png" alt="Spotune logo" width="120" />
 
-# Dwani
+# Spotune
+
+*Formerly Dwani — same app, new name and icon. Your library, downloads, and settings carry over.*
 
 **Your music, from everywhere — one beautiful player.**
 
@@ -21,11 +23,11 @@ Get the latest version from **[GitHub Releases](https://github.com/kittuzzzzzzz/
 
 | Platform | File |
 | --- | --- |
-| Android (most phones) | `dwani-vX.Y.Z-arm64-v8a.apk` |
-| Android (older 32-bit) | `dwani-vX.Y.Z-armeabi-v7a.apk` |
-| Android (any) | `dwani-vX.Y.Z-universal.apk` |
-| Windows | `Dwani-X.Y.Z-x64-Setup.exe` (installer) or `dwani-vX.Y.Z-windows-x64.zip` (portable) |
-| iOS | `dwani-vX.Y.Z-ios-unsigned.ipa` (unsigned — sideload with AltStore/Sideloadly or similar) |
+| Android (most phones) | `spotune-vX.Y.Z-arm64-v8a.apk` |
+| Android (older 32-bit) | `spotune-vX.Y.Z-armeabi-v7a.apk` |
+| Android (any) | `spotune-vX.Y.Z-universal.apk` |
+| Windows | `Spotune-X.Y.Z-x64-Setup.exe` (installer) or `spotune-vX.Y.Z-windows-x64.zip` (portable) |
+| iOS | `spotune-vX.Y.Z-ios-unsigned.ipa` (unsigned — sideload with AltStore/Sideloadly or similar) |
 
 Every release includes `SHA256SUMS.txt` so you can verify your download.
 
@@ -99,7 +101,7 @@ test/              Unit and widget tests
 
 ## Notes
 
-- Dwani is an unofficial client and is not affiliated with YouTube, JioSaavn, or Spotify. You need your own accounts to sign in; streaming availability depends on those services.
+- Spotune is an unofficial client and is not affiliated with YouTube, JioSaavn, or Spotify. You need your own accounts to sign in; streaming availability depends on those services.
 - Sign-in uses each service's own login page inside the app. For security, only the services' real sign-in hosts are allowed, so "Continue with Google/Facebook" buttons inside the JioSaavn/Spotify sign-in pages are blocked — use email/password or OTP there.
 - The iOS build is unsigned, so it must be sideloaded; it is not available on the App Store.
 

@@ -4868,7 +4868,7 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
       countryCode: countryCode,
     );
     if (resolved == null) {
-      _errorMessage = 'No matching stream found in Dwani for "${track.title}".';
+      _errorMessage = 'No matching stream found in Spotune for "${track.title}".';
       notifyListeners();
       return null;
     }
@@ -5522,7 +5522,7 @@ class DwaniSpotifyProvider extends ChangeNotifier {
       countryCode: countryCode,
     );
     if (resolved == null) {
-      _errorMessage = 'No matching stream found in Dwani for "${track.title}".';
+      _errorMessage = 'No matching stream found in Spotune for "${track.title}".';
       notifyListeners();
       return null;
     }

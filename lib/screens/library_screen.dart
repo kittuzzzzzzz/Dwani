@@ -779,7 +779,7 @@ class LibraryScreen extends StatelessWidget {
                             MaterialPageRoute(
                               builder: (_) => CollectionDetailScreen.local(
                                 title: 'Replay Mix',
-                                subtitle: 'Your most played songs on Dwani',
+                                subtitle: 'Your most played songs on Spotune',
                                 songs: library.replayMix,
                               ),
                             ),

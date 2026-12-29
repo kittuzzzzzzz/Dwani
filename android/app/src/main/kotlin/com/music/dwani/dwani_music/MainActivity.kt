@@ -762,7 +762,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                     "started" to false,
                     "needsPermission" to false,
                     "incompatibleSignature" to true,
-                    "error" to "This update was signed with a different certificate than the Dwani build currently installed on your phone (e.g., an older unsigned/debug build). Uninstall the current Dwani app once, then install the new APK from the release page — all future updates will install automatically.",
+                    "error" to "This update was signed with a different certificate than the Spotune build currently installed on your phone (e.g., an older unsigned/debug build). Uninstall the current Spotune app once, then install the new APK from the release page — all future updates will install automatically.",
                 )
             }
         }
@@ -823,7 +823,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                     "App Updates",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
-                    description = "Notifications when a new version of Dwani is available"
+                    description = "Notifications when a new version of Spotune is available"
                 }
                 nm.createNotificationChannel(channel)
             }
@@ -833,7 +833,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
                     "App Update Downloads",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Progress notifications while downloading a Dwani update"
+                    description = "Progress notifications while downloading a Spotune update"
                     setSound(null, null)
                 }
                 nm.createNotificationChannel(progressChannel)
@@ -865,9 +865,9 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
             ?: return false
         ensureUpdateNotificationChannels(nm)
         val label = versionName.trim().ifEmpty { "New version" }
-        val notifTitle = title.trim().ifEmpty { "Dwani $label Available" }
+        val notifTitle = title.trim().ifEmpty { "Spotune $label Available" }
         val notifBody = body.trim().ifEmpty {
-            "A new version of Dwani ($label) is available. Tap to update."
+            "A new version of Spotune ($label) is available. Tap to update."
         }
         val builder = NotificationCompat.Builder(this, UPDATE_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
@@ -895,7 +895,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         val label = versionName.trim().ifEmpty { "update" }
         val builder = NotificationCompat.Builder(this, UPDATE_PROGRESS_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Downloading Dwani $label")
+            .setContentTitle("Downloading Spotune $label")
             .setContentText("$pct% downloaded")
             .setProgress(100, pct, pct <= 0)
             .setOngoing(true)
@@ -915,7 +915,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         val label = versionName.trim().ifEmpty { "Update" }
         val builder = NotificationCompat.Builder(this, UPDATE_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("Dwani $label Ready to Install")
+            .setContentTitle("Spotune $label Ready to Install")
             .setContentText("Download complete. Tap to install the update.")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(createOpenUpdatePendingIntent())

@@ -104,7 +104,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'tag_name': 'v1.2.0',
-            'name': 'Dwani v1.2.0',
+            'name': 'Spotune v1.2.0',
             'body': 'Added Liquid Glass & Lossless updates.',
             'html_url': 'https://github.com/dwani/app/releases/tag/v1.2.0',
             'published_at': '2026-12-01T10:00:00Z',
@@ -334,7 +334,7 @@ void main() {
       return http.Response(
         jsonEncode({
           'tag_name': 'v1.0.4',
-          'name': 'Dwani v1.0.4',
+          'name': 'Spotune v1.0.4',
           'html_url': 'https://github.com/kittuzzzzzzz/Dwani/releases/tag/v1.0.4',
           'assets': [
             {

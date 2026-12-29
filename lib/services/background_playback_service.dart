@@ -73,7 +73,7 @@ class BackgroundPlaybackService {
         'hasTrack': song != null,
         'title': song?.title ?? '',
         'artist': song?.artistText ?? '',
-        'album': song?.album?.name ?? 'Dwani',
+        'album': song?.album?.name ?? 'Spotune',
         'isPlaying': isPlaying,
         'hasNext': hasNext,
         'hasPrevious': hasPrevious,

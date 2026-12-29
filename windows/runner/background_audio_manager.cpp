@@ -266,9 +266,9 @@ void BackgroundAudioManager::HideToTray() {
     nid.uID = kTrayIconId;
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-    wcsncpy_s(nid.szInfoTitle, L"Dwani is playing in background", _TRUNCATE);
+    wcsncpy_s(nid.szInfoTitle, L"Spotune is playing in background", _TRUNCATE);
     wcsncpy_s(nid.szInfo,
-              L"Click the Dwani tray icon to reopen or control playback.",
+              L"Click the Spotune tray icon to reopen or control playback.",
               _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
   }
@@ -289,7 +289,7 @@ void BackgroundAudioManager::SetupTrayIcon() {
   if (nid.hIcon == nullptr) {
     nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   }
-  wcsncpy_s(nid.szTip, L"Dwani", _TRUNCATE);
+  wcsncpy_s(nid.szTip, L"Spotune", _TRUNCATE);
   if (Shell_NotifyIconW(NIM_ADD, &nid)) {
     tray_icon_added_ = true;
     UpdateTrayTooltip();
@@ -311,7 +311,7 @@ void BackgroundAudioManager::RemoveTrayIcon() {
 
 void BackgroundAudioManager::UpdateTrayTooltip() {
   if (!tray_icon_added_ || hwnd_ == nullptr) return;
-  std::wstring tip = L"Dwani";
+  std::wstring tip = L"Spotune";
   if (has_track_ && !current_title_.empty()) {
     tip = current_title_;
     if (!current_artist_.empty()) {
@@ -333,7 +333,7 @@ void BackgroundAudioManager::ShowTrayMenu() {
   HMENU menu = CreatePopupMenu();
   if (menu == nullptr) return;
 
-  AppendMenuW(menu, MF_STRING, kCmdShow, L"Show Dwani");
+  AppendMenuW(menu, MF_STRING, kCmdShow, L"Show Spotune");
   if (has_track_) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdPlayPause,
@@ -344,7 +344,7 @@ void BackgroundAudioManager::ShowTrayMenu() {
                 kCmdNext, L"Next Track");
   }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kCmdQuit, L"Quit Dwani");
+  AppendMenuW(menu, MF_STRING, kCmdQuit, L"Quit Spotune");
 
   POINT pt{};
   GetCursorPos(&pt);

@@ -565,7 +565,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'Discover music on Dwani',
+                  'Discover music on Spotune',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),

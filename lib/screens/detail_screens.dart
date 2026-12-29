@@ -1075,7 +1075,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     Text(
                                       auth.isSignedIn
                                           ? (auth.account?.name ?? 'Signed In')
-                                          : 'Dwani',
+                                          : 'Spotune',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
@@ -2054,7 +2054,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     isDark: isDark,
                                     title: 'Auto-Check on Launch',
                                     subtitle:
-                                        'Silently check for new Dwani releases',
+                                        'Silently check for new Spotune releases',
                                     trailing: Switch(
                                       value: updater.autoCheckEnabled,
                                       activeThumbColor: Colors.white,
@@ -2173,7 +2173,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Text(
-                                        'Dwani ${updater.currentVersion.shortVersion}',
+                                        'Spotune ${updater.currentVersion.shortVersion}',
                                         style: TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w600,
@@ -2723,8 +2723,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         SnackBar(
                           content: Text(
                             ok
-                                ? 'Follow your launcher prompt to place Dwani Now Playing.'
-                                : 'Long-press your Home Screen → Widgets → Dwani to add this widget.',
+                                ? 'Follow your launcher prompt to place Spotune Now Playing.'
+                                : 'Long-press your Home Screen → Widgets → Spotune to add this widget.',
                           ),
                         ),
                       );
@@ -2753,8 +2753,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         SnackBar(
                           content: Text(
                             ok
-                                ? 'Follow your launcher prompt to place Dwani Mini Bar.'
-                                : 'Long-press your Home Screen → Widgets → Dwani to add this widget.',
+                                ? 'Follow your launcher prompt to place Spotune Mini Bar.'
+                                : 'Long-press your Home Screen → Widgets → Spotune to add this widget.',
                           ),
                         ),
                       );
@@ -2770,7 +2770,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'Tip: You can also long-press your Home Screen, open Widgets, and drag any Dwani widget onto your home screen.',
+                    'Tip: You can also long-press your Home Screen, open Widgets, and drag any Spotune widget onto your home screen.',
                     style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                           color: glass.subtleText,
                         ),

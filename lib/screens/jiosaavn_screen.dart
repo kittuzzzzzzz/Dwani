@@ -64,7 +64,7 @@ Future<void> showJioSaavnPlaylistSheet(
               messenger.showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Playing "${playlist.name}" in Dwani ($queued queued)',
+                    'Playing "${playlist.name}" in Spotune ($queued queued)',
                   ),
                 ),
               );
@@ -125,7 +125,7 @@ Future<void> showJioSaavnPlaylistSheet(
                             ),
                             if (tracks.isNotEmpty) ...[
                               IconButton(
-                                tooltip: 'Shuffle in Dwani',
+                                tooltip: 'Shuffle in Spotune',
                                 onPressed: startingCollection
                                     ? null
                                     : () => playFromList(tracks, shuffle: true),
@@ -244,7 +244,7 @@ Future<void> showJioSaavnLikedSongsSheet(BuildContext context) async {
               messenger.showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Playing JioSaavn Liked Songs in Dwani ($queued queued)',
+                    'Playing JioSaavn Liked Songs in Spotune ($queued queued)',
                   ),
                 ),
               );
@@ -483,14 +483,14 @@ class _JioSaavnScreenState extends State<JioSaavnScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'Playing "${playlist.name}" in Dwani ($queued queued)',
+            'Playing "${playlist.name}" in Spotune ($queued queued)',
           ),
         ),
       );
     } else {
       messenger.showSnackBar(
         SnackBar(
-          content: Text('Could not play "${playlist.name}" in Dwani'),
+          content: Text('Could not play "${playlist.name}" in Spotune'),
         ),
       );
     }
@@ -529,14 +529,14 @@ class _JioSaavnScreenState extends State<JioSaavnScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'Playing JioSaavn Liked Songs in Dwani ($queued queued)',
+            'Playing JioSaavn Liked Songs in Spotune ($queued queued)',
           ),
         ),
       );
     } else {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Could not play JioSaavn Liked Songs in Dwani'),
+          content: Text('Could not play JioSaavn Liked Songs in Spotune'),
         ),
       );
     }
@@ -735,7 +735,7 @@ class _JioSaavnScreenState extends State<JioSaavnScreen> {
                     Text(
                       jioSaavn.isSignedIn
                           ? 'Session active • ${jioSaavn.playlists.length} playlists • ${jioSaavn.likedTracks.length} liked'
-                          : 'Sign in with your JioSaavn account to browse & play your playlists and Liked Songs in Dwani',
+                          : 'Sign in with your JioSaavn account to browse & play your playlists and Liked Songs in Spotune',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: jioSaavn.isSignedIn
                             ? kJioSaavnTeal
@@ -795,7 +795,7 @@ class _JioSaavnScreenState extends State<JioSaavnScreen> {
         icon: Icons.queue_music_rounded,
         title: 'Sign in to JioSaavn',
         subtitle:
-            'Sign in with your JioSaavn account to view your personal playlists and play tracks in Dwani.',
+            'Sign in with your JioSaavn account to view your personal playlists and play tracks in Spotune.',
       );
     }
     if (jioSaavn.isLoadingLibrary && jioSaavn.playlists.isEmpty) {
@@ -841,7 +841,7 @@ class _JioSaavnScreenState extends State<JioSaavnScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: 'Play playlist in Dwani',
+                      tooltip: 'Play playlist in Spotune',
                       icon: _loadingCollectionId == pl.id
                           ? const SizedBox(
                               width: 18,
@@ -995,7 +995,7 @@ class _JioSaavnTrackTile extends StatelessWidget {
                 ),
               )
             : IconButton(
-                tooltip: 'Play in Dwani',
+                tooltip: 'Play in Spotune',
                 icon: const Icon(
                   Icons.play_circle_fill_rounded,
                   color: kJioSaavnTeal,

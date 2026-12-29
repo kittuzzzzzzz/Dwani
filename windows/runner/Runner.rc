@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.music.dwani" "\0"
-            VALUE "FileDescription", "Dwani - Music Streaming App" "\0"
+            VALUE "FileDescription", "Spotune - Music Streaming App" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "Dwani" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.music.dwani. All rights reserved." "\0"
             VALUE "OriginalFilename", "dwani_music.exe" "\0"
-            VALUE "ProductName", "Dwani" "\0"
+            VALUE "ProductName", "Spotune" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

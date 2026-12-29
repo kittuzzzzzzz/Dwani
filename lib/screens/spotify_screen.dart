@@ -64,7 +64,7 @@ Future<void> showSpotifyPlaylistSheet(
               messenger.showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Playing "${playlist.name}" in Dwani ($queued queued)',
+                    'Playing "${playlist.name}" in Spotune ($queued queued)',
                   ),
                 ),
               );
@@ -125,7 +125,7 @@ Future<void> showSpotifyPlaylistSheet(
                             ),
                             if (tracks.isNotEmpty) ...[
                               IconButton(
-                                tooltip: 'Shuffle in Dwani',
+                                tooltip: 'Shuffle in Spotune',
                                 onPressed: startingCollection
                                     ? null
                                     : () => playFromList(tracks, shuffle: true),
@@ -248,7 +248,7 @@ Future<void> showSpotifyLikedSongsSheet(BuildContext context) async {
               messenger.showSnackBar(
                 SnackBar(
                   content: Text(
-                    'Playing Spotify Liked Songs in Dwani ($queued queued)',
+                    'Playing Spotify Liked Songs in Spotune ($queued queued)',
                   ),
                 ),
               );
@@ -550,14 +550,14 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'Playing "${playlist.name}" in Dwani ($queued queued)',
+            'Playing "${playlist.name}" in Spotune ($queued queued)',
           ),
         ),
       );
     } else {
       messenger.showSnackBar(
         SnackBar(
-          content: Text('Could not play "${playlist.name}" in Dwani'),
+          content: Text('Could not play "${playlist.name}" in Spotune'),
         ),
       );
     }
@@ -596,14 +596,14 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'Playing Spotify Liked Songs in Dwani ($queued queued)',
+            'Playing Spotify Liked Songs in Spotune ($queued queued)',
           ),
         ),
       );
     } else {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Could not play Spotify Liked Songs in Dwani'),
+          content: Text('Could not play Spotify Liked Songs in Spotune'),
         ),
       );
     }
@@ -632,13 +632,13 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
     if (queued > 0) {
       messenger.showSnackBar(
         SnackBar(
-          content: Text('Playing "${track.title}" in Dwani ($queued queued)'),
+          content: Text('Playing "${track.title}" in Spotune ($queued queued)'),
         ),
       );
     } else {
       messenger.showSnackBar(
         SnackBar(
-          content: Text('Could not play "${track.title}" in Dwani'),
+          content: Text('Could not play "${track.title}" in Spotune'),
         ),
       );
     }
@@ -846,7 +846,7 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
                     Text(
                       spotify.isSignedIn
                           ? 'OAuth connected • ${spotify.playlists.length} playlists • ${spotify.likedTracks.length} liked'
-                          : 'Sign in with Spotify OAuth PKCE to browse & play your playlists, Liked Songs, and search tracks in Dwani',
+                          : 'Sign in with Spotify OAuth PKCE to browse & play your playlists, Liked Songs, and search tracks in Spotune',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: spotify.isSignedIn
                             ? kSpotifyGreen
@@ -905,7 +905,7 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
         icon: Icons.queue_music_rounded,
         title: 'Sign in to Spotify',
         subtitle:
-            'Connect with Spotify OAuth to view your personal playlists and play tracks in Dwani.',
+            'Connect with Spotify OAuth to view your personal playlists and play tracks in Spotune.',
       );
     }
     if (spotify.isLoadingLibrary && spotify.playlists.isEmpty) {
@@ -951,7 +951,7 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: 'Play playlist in Dwani',
+                      tooltip: 'Play playlist in Spotune',
                       icon: _loadingCollectionId == pl.id
                           ? const SizedBox(
                               width: 18,
@@ -1066,7 +1066,7 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
         icon: Icons.search_rounded,
         title: 'Sign in to search Spotify',
         subtitle:
-            'Connect your Spotify account to search the Spotify catalog and play tracks in Dwani.',
+            'Connect your Spotify account to search the Spotify catalog and play tracks in Spotune.',
       );
     }
     return Column(
@@ -1122,7 +1122,7 @@ class _SpotifyScreenState extends State<SpotifyScreen> {
             icon: Icons.music_note_rounded,
             title: 'Search Spotify Catalog',
             subtitle:
-                'Enter a song or artist above to find Spotify tracks and play them in Dwani.',
+                'Enter a song or artist above to find Spotify tracks and play them in Spotune.',
           )
         else
           for (int i = 0; i < spotify.searchResults.length; i++)
@@ -1184,7 +1184,7 @@ class _SpotifyTrackTile extends StatelessWidget {
                 ),
               )
             : IconButton(
-                tooltip: 'Play in Dwani',
+                tooltip: 'Play in Spotune',
                 icon: const Icon(
                   Icons.play_circle_fill_rounded,
                   color: kSpotifyGreen,

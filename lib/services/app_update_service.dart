@@ -660,12 +660,12 @@ class AppUpdateService extends ChangeNotifier {
       }
       final body = release.releaseNotes.trim().isNotEmpty
           ? release.releaseNotes.trim().split('\n').first.trim()
-          : 'Dwani ${release.displayVersion} is ready to download. Tap to update.';
+          : 'Spotune ${release.displayVersion} is ready to download. Tap to update.';
       final shown = await _channel.invokeMethod<bool>(
         'showUpdateAvailableNotification',
         {
           'versionName': release.displayVersion,
-          'title': 'Dwani ${release.displayVersion} Available',
+          'title': 'Spotune ${release.displayVersion} Available',
           'body': body,
         },
       );
@@ -767,7 +767,7 @@ class AppUpdateService extends ChangeNotifier {
       await refreshCurrentVersion();
       final uri = Uri.parse(_resolvedEndpointUrl);
       final headers = <String, String>{
-        'User-Agent': 'Dwani-Music/${_currentVersion.versionName}',
+        'User-Agent': 'Spotune-Music/${_currentVersion.versionName}',
         if (_sourceType == AppUpdateSourceType.githubReleases)
           'Accept': 'application/vnd.github+json',
       };
@@ -944,7 +944,7 @@ class AppUpdateService extends ChangeNotifier {
 
       final streamed = await _sendHttpsGet(
         Uri.parse(downloadUrl),
-        {'User-Agent': 'Dwani-Music/${_currentVersion.versionName}'},
+        {'User-Agent': 'Spotune-Music/${_currentVersion.versionName}'},
         timeout: const Duration(seconds: 30),
       );
 
@@ -1296,7 +1296,7 @@ class AppUpdateService extends ChangeNotifier {
       versionName: cleanVersion,
       buildNumber: parsed.buildNumber > 0 ? parsed.buildNumber : null,
       tagName: tagName.isNotEmpty ? tagName : 'v$cleanVersion',
-      title: name.isNotEmpty ? name : 'Dwani v$cleanVersion',
+      title: name.isNotEmpty ? name : 'Spotune v$cleanVersion',
       releaseNotes: body,
       downloadUrl: selectedAsset?.downloadUrl,
       assetName: selectedAsset?.name,
@@ -1360,7 +1360,7 @@ class AppUpdateService extends ChangeNotifier {
       tagName: (json['tag_name'] as String?)?.trim() ?? 'v$cleanVersion',
       title: (json['title'] as String?)?.trim().isNotEmpty == true
           ? (json['title'] as String).trim()
-          : 'Dwani v$cleanVersion',
+          : 'Spotune v$cleanVersion',
       releaseNotes: releaseNotes,
       downloadUrl: downloadUrl?.isNotEmpty == true ? downloadUrl : null,
       assetName: (json['assetName'] as String?)?.trim(),

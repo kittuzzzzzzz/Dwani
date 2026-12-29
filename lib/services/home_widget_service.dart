@@ -9,12 +9,12 @@ import '../theme/dwani_theme.dart';
 enum DwaniAppWidgetKind {
   player(
     wireId: 'player',
-    title: 'Dwani Now Playing',
+    title: 'Spotune Now Playing',
     subtitle: '4×2 • Artwork, progress bar, like & controls',
   ),
   mini(
     wireId: 'mini',
-    title: 'Dwani Mini Bar',
+    title: 'Spotune Mini Bar',
     subtitle: '4×1 • Compact frosted glass control bar',
   );
 
@@ -113,9 +113,9 @@ class HomeWidgetService {
       await _channel.invokeMethod<void>('updateWidget', {
         'hasTrack': song != null,
         'videoId': videoId,
-        'title': song?.title ?? 'Dwani Music',
+        'title': song?.title ?? 'Spotune Music',
         'artist': song != null
-            ? (song.artistText.isNotEmpty ? song.artistText : 'Dwani')
+            ? (song.artistText.isNotEmpty ? song.artistText : 'Spotune')
             : 'Tap to play your music',
         'thumbnailUrl': song?.highResThumbnail ?? '',
         'isPlaying': isPlaying,

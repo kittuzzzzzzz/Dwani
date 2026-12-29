@@ -53,7 +53,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
   });
 
-  testWidgets('Dwani app renders main navigation tabs', (WidgetTester tester) async {
+  testWidgets('Spotune app renders main navigation tabs', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final settings = DwaniSettingsProvider();
     final library = DwaniLibraryProvider();
@@ -2009,7 +2009,7 @@ void main() {
     expect(plTracks.first.title, 'Kesariya');
   });
 
-  test('DwaniJioSaavnProvider signs in, persists session, and plays playlists/likes in Dwani',
+  test('DwaniJioSaavnProvider signs in, persists session, and plays playlists/likes in Spotune',
       () async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
@@ -2741,7 +2741,7 @@ void main() {
     const song = SongItem(
       videoId: 'dl_track_1',
       title: 'Offline Anthem',
-      artists: [ArtistRef(name: 'Dwani Artist')],
+      artists: [ArtistRef(name: 'Spotune Artist')],
       thumbnailUrl: '',
       durationSeconds: 190,
     );
@@ -3279,7 +3279,7 @@ void main() {
     expect(find.text('Settings'), findsOneWidget);
     expect(find.byIcon(Icons.arrow_back_ios_new_rounded), findsOneWidget);
     expect(find.byIcon(Icons.search_rounded), findsOneWidget);
-    expect(find.text('Dwani'), findsOneWidget);
+    expect(find.text('Spotune'), findsOneWidget);
 
     // Search filters sections inline
     await tester.tap(find.byIcon(Icons.search_rounded));
@@ -3334,8 +3334,8 @@ void main() {
     // Clear search and scroll to footer
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('Dwani v1.1.0'), 220);
-    expect(find.text('Dwani v1.1.0'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Spotune v1.1.0'), 220);
+    expect(find.text('Spotune v1.1.0'), findsOneWidget);
   });
 
   testWidgets('All UI screens render dark aurora glassmorphism containers under DwaniTheme.dark',
@@ -3629,8 +3629,8 @@ void main() {
     await tester.tap(find.text('Home Screen Widgets'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Dwani Now Playing'), findsOneWidget);
-    expect(find.text('Dwani Mini Bar'), findsOneWidget);
+    expect(find.text('Spotune Now Playing'), findsOneWidget);
+    expect(find.text('Spotune Mini Bar'), findsOneWidget);
     expect(find.text('Add to Home'), findsNWidgets(2));
 
     await tester.tap(find.text('Add to Home').first);
@@ -6972,7 +6972,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'tag_name': 'v1.0.2',
-            'name': 'Dwani v1.0.2',
+            'name': 'Spotune v1.0.2',
             'body': 'Synced lyrics BGM indicators & update notifications',
             'html_url': 'https://github.com/kittuzzzzzzz/Dwani/releases/tag/v1.0.2',
             'assets': [
@@ -7045,7 +7045,7 @@ void main() {
         return http.Response(
           jsonEncode({
             'tag_name': 'v1.0.2',
-            'name': 'Dwani v1.0.2',
+            'name': 'Spotune v1.0.2',
             'body': 'Release notes',
             'assets': [
               {
@@ -8033,7 +8033,7 @@ void main() {
   );
 
   test(
-    'DwaniSpotifyProvider persists OAuth session, auto-refreshes expired token, searches, and plays in Dwani',
+    'DwaniSpotifyProvider persists OAuth session, auto-refreshes expired token, searches, and plays in Spotune',
     () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       SharedPreferences.setMockInitialValues({});

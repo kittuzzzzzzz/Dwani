@@ -49,7 +49,7 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
         config: const AudioServiceConfig(
           androidNotificationChannelId:
               'com.music.dwani.dwani_music.channel.audio',
-          androidNotificationChannelName: 'Dwani Playback',
+          androidNotificationChannelName: 'Spotune Playback',
           androidNotificationChannelDescription:
               'Background music playback controls',
           androidNotificationIcon: 'mipmap/ic_launcher',
@@ -76,7 +76,7 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
       id: song.videoId,
       album: (song.album != null && song.album!.name.isNotEmpty)
           ? song.album!.name
-          : 'Dwani',
+          : 'Spotune',
       title: song.title,
       artist: song.artistText,
       duration: duration ??

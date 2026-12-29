@@ -32,7 +32,9 @@ constexpr int IDC_CANCEL_BTN = 1006;
 constexpr UINT WM_INSTALL_PROGRESS = WM_APP + 10;
 constexpr UINT WM_INSTALL_DONE = WM_APP + 11;
 
-constexpr wchar_t kAppName[] = L"Dwani";
+constexpr wchar_t kAppName[] = L"Spotune";
+// Install folder kept as "Dwani" so existing installs upgrade in place.
+constexpr wchar_t kInstallFolder[] = L"Dwani";
 constexpr wchar_t kExeName[] = L"dwani_music.exe";
 constexpr wchar_t kPublisher[] = L"com.music.dwani";
 constexpr wchar_t kUninstallRegKey[] =
@@ -82,7 +84,7 @@ std::wstring DefaultInstallDir() {
   if (local_app_data.empty()) {
     return L"C:\\Program Files\\Dwani";
   }
-  return (std::filesystem::path(local_app_data) / L"Programs" / kAppName)
+  return (std::filesystem::path(local_app_data) / L"Programs" / kInstallFolder)
       .wstring();
 }
 
@@ -399,7 +401,7 @@ void PostProgress(HWND hwnd, int percent, const wchar_t* text) {
 
 bool PerformInstall(const InstallOptions& opts, HWND progress_hwnd,
                     std::wstring* error_out) {
-  PostProgress(progress_hwnd, 10, L"Closing running instances of Dwani...");
+  PostProgress(progress_hwnd, 10, L"Closing running instances of Spotune...");
   TerminateRunningApp(kExeName, opts.install_dir);
 
   wchar_t temp_dir[MAX_PATH]{};
@@ -415,12 +417,12 @@ bool PerformInstall(const InstallOptions& opts, HWND progress_hwnd,
     return false;
   }
 
-  PostProgress(progress_hwnd, 55, L"Installing Dwani files...");
+  PostProgress(progress_hwnd, 55, L"Installing Spotune files...");
   const bool unpacked = UnpackArchiveToDir(temp_zip, opts.install_dir);
   std::error_code ec;
   std::filesystem::remove(temp_zip, ec);
   if (!unpacked) {
-    if (error_out) *error_out = L"Failed to unpack Dwani files into target folder.";
+    if (error_out) *error_out = L"Failed to unpack Spotune files into target folder.";
     return false;
   }
 
@@ -441,16 +443,16 @@ bool PerformInstall(const InstallOptions& opts, HWND progress_hwnd,
 
   std::wstring programs_dir = GetKnownFolder(FOLDERID_Programs);
   if (!programs_dir.empty()) {
-    CreateShortcut((std::filesystem::path(programs_dir) / L"Dwani.lnk").wstring(),
-                   exe_path, opts.install_dir, L"Dwani Music Streaming");
+    CreateShortcut((std::filesystem::path(programs_dir) / L"Spotune.lnk").wstring(),
+                   exe_path, opts.install_dir, L"Spotune Music Streaming");
   }
 
   if (opts.create_desktop_shortcut) {
     std::wstring desktop_dir = GetKnownFolder(FOLDERID_Desktop);
     if (!desktop_dir.empty()) {
       CreateShortcut(
-          (std::filesystem::path(desktop_dir) / L"Dwani.lnk").wstring(),
-          exe_path, opts.install_dir, L"Dwani Music Streaming");
+          (std::filesystem::path(desktop_dir) / L"Spotune.lnk").wstring(),
+          exe_path, opts.install_dir, L"Spotune Music Streaming");
     }
   }
 
@@ -470,10 +472,10 @@ bool PerformUninstall(const InstallOptions& opts) {
   if (!IsSafeUninstallDir(target_dir)) {
     if (!opts.silent) {
       MessageBoxW(nullptr,
-                  L"This program is not running from a Dwani install "
+                  L"This program is not running from a Spotune install "
                   L"folder, so nothing was uninstalled. Run Uninstall.exe "
-                  L"from the folder where Dwani is installed.",
-                  L"Uninstall Dwani", MB_OK | MB_ICONERROR);
+                  L"from the folder where Spotune is installed.",
+                  L"Uninstall Spotune", MB_OK | MB_ICONERROR);
     }
     return false;
   }
@@ -481,8 +483,8 @@ bool PerformUninstall(const InstallOptions& opts) {
   if (!opts.silent) {
     int ans = MessageBoxW(
         nullptr,
-        L"Are you sure you want to uninstall Dwani from your computer?",
-        L"Uninstall Dwani", MB_YESNO | MB_ICONQUESTION);
+        L"Are you sure you want to uninstall Spotune from your computer?",
+        L"Uninstall Spotune", MB_YESNO | MB_ICONQUESTION);
     if (ans != IDYES) {
       return true;
     }
@@ -493,11 +495,15 @@ bool PerformUninstall(const InstallOptions& opts) {
   std::error_code ec;
   std::wstring programs_dir = GetKnownFolder(FOLDERID_Programs);
   if (!programs_dir.empty()) {
+    std::filesystem::remove(std::filesystem::path(programs_dir) / L"Spotune.lnk",
+                            ec);
     std::filesystem::remove(std::filesystem::path(programs_dir) / L"Dwani.lnk",
                             ec);
   }
   std::wstring desktop_dir = GetKnownFolder(FOLDERID_Desktop);
   if (!desktop_dir.empty()) {
+    std::filesystem::remove(std::filesystem::path(desktop_dir) / L"Spotune.lnk",
+                            ec);
     std::filesystem::remove(std::filesystem::path(desktop_dir) / L"Dwani.lnk",
                             ec);
   }
@@ -537,7 +543,7 @@ bool PerformUninstall(const InstallOptions& opts) {
   }
 
   if (!opts.silent) {
-    MessageBoxW(nullptr, L"Dwani has been uninstalled.", L"Uninstall Dwani",
+    MessageBoxW(nullptr, L"Spotune has been uninstalled.", L"Uninstall Spotune",
                 MB_OK | MB_ICONINFORMATION);
   }
   return true;
@@ -587,7 +593,7 @@ LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       state->font_bold = CreateFontIndirectW(&ncm.lfMessageFont);
 
       HWND title = CreateWindowExW(
-          0, L"STATIC", L"Install Dwani Music " DWANI_APP_VERSION,
+          0, L"STATIC", L"Install Spotune Music " DWANI_APP_VERSION,
           WS_CHILD | WS_VISIBLE, Scale(hwnd, 74), Scale(hwnd, 20),
           Scale(hwnd, 360), Scale(hwnd, 24), hwnd, nullptr, hinst, nullptr);
       SendMessageW(title, WM_SETFONT, reinterpret_cast<WPARAM>(state->font_bold),
@@ -621,7 +627,7 @@ LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wparam,
       SendMessageW(state->desktop_chk, BM_SETCHECK, BST_CHECKED, 0);
 
       state->launch_chk = CreateWindowExW(
-          0, L"BUTTON", L"Launch Dwani after installation",
+          0, L"BUTTON", L"Launch Spotune after installation",
           WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, Scale(hwnd, 20),
           Scale(hwnd, 160), Scale(hwnd, 260), Scale(hwnd, 22), hwnd,
           reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_LAUNCH_CHK)), hinst,
@@ -730,7 +736,7 @@ LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wparam,
           MessageBoxW(hwnd,
                       err && !err->empty() ? err->c_str()
                                            : L"Installation failed.",
-                      L"Dwani Setup", MB_OK | MB_ICONERROR);
+                      L"Spotune Setup", MB_OK | MB_ICONERROR);
         }
       }
       delete err;
@@ -835,7 +841,7 @@ int APIENTRY wWinMain(HINSTANCE hinstance, HINSTANCE, LPWSTR, int) {
   const int y = (screen_h - height) / 2;
 
   HWND hwnd = CreateWindowExW(
-      0, wc.lpszClassName, L"Dwani Setup",
+      0, wc.lpszClassName, L"Spotune Setup",
       WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, width,
       height, nullptr, nullptr, hinstance, &state);
   if (!hwnd) {

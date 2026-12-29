@@ -39,7 +39,7 @@ add_executable(dwani_setup WIN32
 set_target_properties(dwani_setup PROPERTIES
   CXX_STANDARD 17
   CXX_STANDARD_REQUIRED ON
-  OUTPUT_NAME "Dwani-${APP_VERSION}-x64-Setup"
+  OUTPUT_NAME "Spotune-${APP_VERSION}-x64-Setup"
 )
 
 target_compile_definitions(dwani_setup PRIVATE
