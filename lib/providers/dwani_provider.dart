@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/music_models.dart';
 import '../services/ai_dj.dart';
 import '../services/animated_cover_service.dart';
+import '../services/audio_pipeline.dart';
 import '../services/audio_visualizer_service.dart';
 import '../services/background_playback_service.dart';
 import '../services/download_service.dart';
@@ -67,6 +68,12 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyNormalizeVolume = 'dwani_normalize_volume_enabled';
   static const _keyEmbedAlbumArt = DownloadService.embedAlbumArtPrefKey;
   static const _keyLoudnessTarget = 'dwani_loudness_target';
+  static const _keyEqEnabled = 'dwani_eq_enabled';
+  static const _keyEqPreset = 'dwani_eq_preset';
+  static const _keyEqCustomGains = 'dwani_eq_custom_gains';
+  static const _keyLoudnessEnhancerEnabled =
+      'dwani_loudness_enhancer_enabled';
+  static const _keyLoudnessEnhancerGain = 'dwani_loudness_enhancer_gain_db';
   static const MethodChannel _liquidGlassChannel =
       MethodChannel('com.music.dwani.dwani_music/liquid_glass');
 
@@ -108,6 +115,9 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool _normalizeVolumeEnabled = true;
   bool _embedAlbumArtEnabled = true;
   LoudnessTarget _loudnessTarget = LoudnessTarget.balanced;
+  // Audio pipeline hardware effects. Defaults are inert (EQ off/flat,
+  // enhancer off at 0 dB) so existing users hear no change.
+  AudioPipelineConfig _audioPipeline = AudioPipelineConfig.defaults;
 
   DwaniThemeMode get themeMode => _themeMode;
   DwaniPlayerThemeMode get playerTheme => _playerTheme;
@@ -145,6 +155,13 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool get normalizeVolumeEnabled => _normalizeVolumeEnabled;
   bool get embedAlbumArtEnabled => _embedAlbumArtEnabled;
   LoudnessTarget get loudnessTarget => _loudnessTarget;
+  AudioPipelineConfig get audioPipeline => _audioPipeline;
+  bool get equalizerEnabled => _audioPipeline.equalizerEnabled;
+  EqPreset get eqPreset => _audioPipeline.eqPreset;
+  bool get loudnessEnhancerEnabled =>
+      _audioPipeline.loudnessEnhancerEnabled;
+  double get loudnessEnhancerGainDb =>
+      _audioPipeline.loudnessEnhancerGainDb;
 
   bool get losslessModuleEnabled => LosslessModuleService.instance.enabled;
   bool get losslessModuleConfigured => LosslessModuleService.instance.isConfigured;
@@ -245,6 +262,16 @@ class DwaniSettingsProvider extends ChangeNotifier {
     _embedAlbumArtEnabled = prefs.getBool(_keyEmbedAlbumArt) ?? true;
     _loudnessTarget =
         LoudnessTarget.fromName(prefs.getString(_keyLoudnessTarget));
+    _audioPipeline = AudioPipelineConfig(
+      equalizerEnabled: prefs.getBool(_keyEqEnabled) ?? false,
+      eqPreset: EqPreset.fromName(prefs.getString(_keyEqPreset)),
+      customEqGainsDb: _decodeEqGains(prefs.getString(_keyEqCustomGains)),
+      loudnessEnhancerEnabled:
+          prefs.getBool(_keyLoudnessEnhancerEnabled) ?? false,
+      loudnessEnhancerGainDb:
+          (prefs.getDouble(_keyLoudnessEnhancerGain) ?? 0).clamp(0, 10),
+    );
+    AudioPipelineEffects.instance.updateConfig(_audioPipeline);
 
     await LosslessModuleService.instance.loadConfig();
 
@@ -506,6 +533,102 @@ class DwaniSettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyLoudnessTarget, target.name);
+  }
+
+  static List<double> _decodeEqGains(String? raw) {
+    if (raw == null || raw.isEmpty) return const [0, 0, 0, 0, 0];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List && decoded.length == 5) {
+        return decoded
+            .map<double>((e) => (e as num).toDouble().clamp(-15, 15).toDouble())
+            .toList();
+      }
+    } catch (_) {}
+    return const [0, 0, 0, 0, 0];
+  }
+
+  Future<void> _saveAudioPipeline() async {
+    AudioPipelineEffects.instance.updateConfig(_audioPipeline);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyEqEnabled, _audioPipeline.equalizerEnabled);
+    await prefs.setString(_keyEqPreset, _audioPipeline.eqPreset.name);
+    await prefs.setString(
+        _keyEqCustomGains, jsonEncode(_audioPipeline.customEqGainsDb));
+    await prefs.setBool(_keyLoudnessEnhancerEnabled,
+        _audioPipeline.loudnessEnhancerEnabled);
+    await prefs.setDouble(
+        _keyLoudnessEnhancerGain, _audioPipeline.loudnessEnhancerGainDb);
+  }
+
+  Future<void> setEqualizerEnabled(bool enabled) async {
+    if (_audioPipeline.equalizerEnabled == enabled) return;
+    _audioPipeline = _audioPipeline.copyWith(equalizerEnabled: enabled);
+    await _saveAudioPipeline();
+  }
+
+  Future<void> setEqPreset(EqPreset preset) async {
+    _audioPipeline = _audioPipeline.copyWith(
+      eqPreset: preset,
+      // Choosing a preset implies wanting to hear it.
+      equalizerEnabled: true,
+    );
+    await _saveAudioPipeline();
+  }
+
+  Future<void> setCustomEqGain(int bandIndex, double gainDb) async {
+    if (bandIndex < 0 || bandIndex >= 5) return;
+    final gains = List<double>.of(_audioPipeline.customEqGainsDb);
+    // Start custom curve from what is currently audible.
+    if (_audioPipeline.eqPreset != EqPreset.custom) {
+      gains.setAll(0, _audioPipeline.effectiveCanonicalGainsDb);
+    }
+    gains[bandIndex] = gainDb.clamp(-15, 15);
+    _audioPipeline = _audioPipeline.copyWith(
+      eqPreset: EqPreset.custom,
+      customEqGainsDb: gains,
+      equalizerEnabled: true,
+    );
+    await _saveAudioPipeline();
+  }
+
+  Future<void> setLoudnessEnhancerEnabled(bool enabled) async {
+    if (_audioPipeline.loudnessEnhancerEnabled == enabled) return;
+    _audioPipeline =
+        _audioPipeline.copyWith(loudnessEnhancerEnabled: enabled);
+    await _saveAudioPipeline();
+  }
+
+  Future<void> setLoudnessEnhancerGainDb(double gainDb) async {
+    _audioPipeline = _audioPipeline.copyWith(
+      loudnessEnhancerGainDb: gainDb.clamp(0, 10),
+      loudnessEnhancerEnabled: gainDb > 0
+          ? true
+          : _audioPipeline.loudnessEnhancerEnabled,
+    );
+    await _saveAudioPipeline();
+  }
+
+  /// Resets the whole pipeline to shipped defaults: normalization on
+  /// (Balanced), EQ off/flat, enhancer off, crossfade 0, automix off,
+  /// sleep fade 30s.
+  Future<void> resetAudioPipeline() async {
+    _audioPipeline = AudioPipelineConfig.defaults;
+    _normalizeVolumeEnabled = true;
+    _loudnessTarget = LoudnessTarget.balanced;
+    _crossfadeDurationSeconds = 0;
+    _automixEnabled = false;
+    _sleepFadeSeconds = SleepTimerLogic.defaultFadeSeconds;
+    AudioPipelineEffects.instance.updateConfig(_audioPipeline);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyNormalizeVolume, true);
+    await prefs.setString(_keyLoudnessTarget, LoudnessTarget.balanced.name);
+    await prefs.setInt(_keyCrossfadeDurationSeconds, 0);
+    await prefs.setBool(_keyAutomixEnabled, false);
+    await prefs.setInt(_keySleepFadeSeconds, _sleepFadeSeconds);
+    await _saveAudioPipeline();
   }
 
   Future<void> setLosslessModuleConfig({
@@ -2501,7 +2624,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }
 
   ja.AudioPlayer _createJustAudioPlayer() {
-    return ja.AudioPlayer(
+    return AudioPipelineEffects.instance.createPlayer(
       audioLoadConfiguration: const ja.AudioLoadConfiguration(
         androidLoadControl: ja.AndroidLoadControl(
           minBufferDuration: Duration(seconds: 45),
@@ -2781,6 +2904,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         unawaited(outJust.stop().catchError((Object _) {}));
       }
       if (outJust != DwaniAudioHandler.instance?.player) {
+        AudioPipelineEffects.instance.unregister(outJust);
         unawaited(outJust.dispose().catchError((Object _) {}));
       }
     }
@@ -2843,6 +2967,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
         _bindJustPlayerListeners(outgoing);
         unawaited(outgoing.setVolume(_effectiveVolume).catchError((Object _) {}));
         if (incoming != DwaniAudioHandler.instance?.player) {
+          AudioPipelineEffects.instance.unregister(incoming);
           unawaited(incoming.dispose().catchError((Object _) {}));
         }
         notifyListeners();
@@ -2851,6 +2976,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
       if (setupSuperseded()) {
         // A newer action owns playback now; just drop the unused incoming.
         if (incoming != DwaniAudioHandler.instance?.player) {
+          AudioPipelineEffects.instance.unregister(incoming);
           unawaited(incoming.dispose().catchError((Object _) {}));
         }
         return;
@@ -4636,6 +4762,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _disposeOutgoingPlayer(stopFirst: false);
     if (_justPlayer != null &&
         _justPlayer != DwaniAudioHandler.instance?.player) {
+      AudioPipelineEffects.instance.unregister(_justPlayer!);
       _justPlayer?.dispose();
     }
     _fallbackPlayer?.dispose();

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'audio_pipeline_screen.dart';
 
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
@@ -842,6 +843,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'WAV',
       'Module',
       'Equalizer',
+      'Audio Pipeline',
+      'Pipeline',
+      'Bass Boost',
+      'Preset',
       'Normalize',
       'Normalization',
       'Loudness',
@@ -1571,6 +1576,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 showChevron: true,
                                 onTap: () =>
                                     showLosslessModuleConfigDialog(context),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Audio Pipeline',
+                                subtitle:
+                                    'Normalization, EQ presets, enhancer, crossfade — one chain',
+                                trailingValue: settings.equalizerEnabled
+                                    ? settings.eqPreset.label
+                                    : 'Open',
+                                showChevron: true,
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const AudioPipelineScreen(),
+                                  ),
+                                ),
                               ),
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(

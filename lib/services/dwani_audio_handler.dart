@@ -3,13 +3,14 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart' as ja;
 
 import '../models/music_models.dart';
+import 'audio_pipeline.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 
 class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
   static DwaniAudioHandler? instance;
 
-  final ja.AudioPlayer player = ja.AudioPlayer(
+  final ja.AudioPlayer player = AudioPipelineEffects.instance.createPlayer(
     audioLoadConfiguration: const ja.AudioLoadConfiguration(
       androidLoadControl: ja.AndroidLoadControl(
         minBufferDuration: Duration(seconds: 45),
