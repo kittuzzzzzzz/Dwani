@@ -10,6 +10,7 @@ import '../widgets/offline_banner.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
 import 'listening_stats_screen.dart';
+import 'playlist_import_screen.dart';
 import 'jiosaavn_screen.dart';
 import 'spotify_screen.dart';
 import 'ytm_signin_screen.dart';
@@ -830,6 +831,27 @@ class LibraryScreen extends StatelessWidget {
                       ),
                       const Spacer(),
                       TextButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const PlaylistImportScreen(),
+                            ),
+                          );
+                        },
+                        icon: Icon(
+                          Icons.playlist_add_rounded,
+                          size: 18,
+                          color: glass.accentPrimary,
+                        ),
+                        label: Text(
+                          'Import',
+                          style: TextStyle(
+                            color: glass.accentPrimary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
                         onPressed: () => _showCreatePlaylist(context),
                         icon: Icon(
                           Icons.add_rounded,
@@ -879,7 +901,7 @@ class LibraryScreen extends StatelessWidget {
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                subtitle: Text('${pl.songs.length} songs'),
+                                subtitle: Text(pl.isImported ? '${pl.songs.length} songs • Imported from ${pl.importSource}' : '${pl.songs.length} songs'),
                                 trailing: IconButton(
                                   icon: const Icon(
                                     Icons.delete_outline_rounded,

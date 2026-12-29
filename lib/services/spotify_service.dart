@@ -542,6 +542,32 @@ class SpotifyService {
     return tracks;
   }
 
+  /// Metadata for one playlist by id (public playlists work with any
+  /// signed-in token; private ones only for owner/collaborators).
+  Future<SpotifyPlaylistItem> fetchPlaylistById(
+    String accessToken,
+    String playlistId,
+  ) async {
+    final id = playlistId.trim();
+    if (id.isEmpty) throw Exception('Missing Spotify playlist id');
+    try {
+      final json = await _apiGet(
+        '/playlists/${Uri.encodeComponent(id)}',
+        accessToken,
+      );
+      return SpotifyPlaylistItem.fromWebApi(json);
+    } on SpotifyAuthExpiredException {
+      rethrow;
+    } catch (e) {
+      if (e.toString().contains('404')) {
+        throw Exception(
+          'Spotify playlist not found. It may be private or the link is wrong.',
+        );
+      }
+      rethrow;
+    }
+  }
+
   Future<List<SpotifyTrackItem>> searchTracks(
     String accessToken,
     String query, {

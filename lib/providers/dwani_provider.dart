@@ -23,6 +23,7 @@ import '../services/jiosaavn_service.dart';
 import '../services/lossless_module_service.dart';
 import '../services/listening_stats.dart';
 import '../services/loudness_normalization.dart';
+import '../services/playlist_import.dart';
 import '../services/lyrics_service.dart';
 import '../services/secure_secret_store.dart';
 import '../services/smart_downloads.dart';
@@ -763,8 +764,17 @@ class DwaniLibraryProvider extends ChangeNotifier {
   List<T> _decodeList<T>(String? raw, T Function(Map<String, dynamic>) fromJson) {
     if (raw == null || raw.isEmpty) return [];
     try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list.map((e) => fromJson(e as Map<String, dynamic>)).toList();
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      final out = <T>[];
+      for (final e in decoded) {
+        try {
+          if (e is Map) out.add(fromJson(Map<String, dynamic>.from(e)));
+        } catch (_) {
+          // One corrupt entry must not wipe the whole list.
+        }
+      }
+      return out;
     } catch (_) {
       return [];
     }
@@ -834,6 +844,70 @@ class DwaniLibraryProvider extends ChangeNotifier {
     notifyListeners();
     await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
     return playlist;
+  }
+
+  LocalPlaylist? findImportedPlaylist(
+    ImportSource source,
+    String sourcePlaylistId,
+  ) {
+    for (final pl in _playlists) {
+      if (pl.importSource == source.key &&
+          pl.importSourcePlaylistId == sourcePlaylistId) {
+        return pl;
+      }
+    }
+    return null;
+  }
+
+  /// Save a cross-source import as a local playlist. If this source
+  /// playlist was imported before, merge into it (dedupe by source
+  /// track id / videoId) instead of creating a duplicate.
+  Future<({LocalPlaylist playlist, int added, bool updated})>
+      saveImportedPlaylist({
+    required String name,
+    required ImportSource source,
+    required String sourcePlaylistId,
+    required List<ImportedSongEntry> entries,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final existing = findImportedPlaylist(source, sourcePlaylistId);
+    if (existing != null) {
+      final merged = PlaylistImportMerge.merge(
+        existing: existing.songs,
+        existingSourceIds: existing.importTrackSourceIds,
+        incoming: entries,
+      );
+      final updated = existing.copyWith(
+        name: name.trim().isEmpty ? existing.name : name.trim(),
+        songs: merged.songs,
+        importedAtMs: now,
+        importTrackSourceIds: merged.sourceIds,
+      );
+      final idx = _playlists.indexWhere((p) => p.id == existing.id);
+      _playlists[idx] = updated;
+      notifyListeners();
+      await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+      return (playlist: updated, added: merged.added, updated: true);
+    }
+    final merged = PlaylistImportMerge.merge(
+      existing: const [],
+      existingSourceIds: const {},
+      incoming: entries,
+    );
+    final playlist = LocalPlaylist(
+      id: 'pl_import_${now}_${source.key}',
+      name: name.trim().isEmpty ? 'Imported Playlist' : name.trim(),
+      songs: merged.songs,
+      createdAtMs: now,
+      importSource: source.key,
+      importSourcePlaylistId: sourcePlaylistId,
+      importedAtMs: now,
+      importTrackSourceIds: merged.sourceIds,
+    );
+    _playlists.insert(0, playlist);
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+    return (playlist: playlist, added: merged.added, updated: false);
   }
 
   Future<void> deletePlaylist(String playlistId) async {
@@ -3833,6 +3907,20 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
     }
   }
 
+  Future<({JioSaavnPlaylistItem? playlist, List<JioSaavnTrackItem> tracks})>
+      fetchPlaylistByLinkForImport(String link) async {
+    final id = PlaylistImportLinks.jioSaavnPlaylistId(link);
+    if (id == null) {
+      throw Exception(
+        'That does not look like a JioSaavn playlist link.',
+      );
+    }
+    return JioSaavnService.instance.fetchPlaylistDetail(
+      id,
+      cookie: _cookie,
+    );
+  }
+
   Future<SongItem?> resolveTrackForDwani(
     JioSaavnTrackItem track, {
     String countryCode = 'IN',
@@ -3851,7 +3939,18 @@ class DwaniJioSaavnProvider extends ChangeNotifier {
               .songs;
       if (candidates.isEmpty) return null;
 
-      final best = candidates.first;
+      final best = PlaylistImportMatcher.match(
+            ImportSourceTrack(
+              sourceId: track.id,
+              title: track.title,
+              artists: track.artists,
+              album: track.album,
+              durationSeconds: track.durationSeconds,
+              imageUrl: track.imageUrl,
+            ),
+            candidates,
+          ).best ??
+          candidates.first;
       return best.thumbnailUrl.isNotEmpty || track.imageUrl.isEmpty
           ? best
           : SongItem(
@@ -4371,6 +4470,74 @@ class DwaniSpotifyProvider extends ChangeNotifier {
     }
   }
 
+  // ---- Cross-source import ----
+
+  Future<List<SpotifyPlaylistItem>> fetchPlaylistsForImport() async {
+    if (!isSignedIn) {
+      throw const SpotifyAuthExpiredException(
+        'Sign in with Spotify to import your playlists.',
+      );
+    }
+    final playlists = await _withValidAccessToken(
+      (token) => SpotifyService.instance
+          .fetchUserPlaylists(token, limit: 50, maxPages: 20),
+    );
+    _playlists = playlists;
+    notifyListeners();
+    return playlists;
+  }
+
+  Future<List<SpotifyTrackItem>> fetchLikedTracksForImport() async {
+    if (!isSignedIn) {
+      throw const SpotifyAuthExpiredException(
+        'Sign in with Spotify to import Liked Songs.',
+      );
+    }
+    final tracks = await _withValidAccessToken(
+      (token) => SpotifyService.instance
+          .fetchSavedTracks(token, limit: 50, maxPages: 40),
+    );
+    _likedTracks = tracks;
+    notifyListeners();
+    return tracks;
+  }
+
+  Future<List<SpotifyTrackItem>> fetchTracksForImport(
+    String playlistId,
+  ) async {
+    if (!isSignedIn) {
+      throw const SpotifyAuthExpiredException(
+        'Sign in with Spotify to import playlists.',
+      );
+    }
+    return _withValidAccessToken(
+      (token) => SpotifyService.instance
+          .fetchPlaylistTracks(token, playlistId, limit: 100, maxPages: 20),
+    );
+  }
+
+  Future<({SpotifyPlaylistItem playlist, List<SpotifyTrackItem> tracks})>
+      fetchPlaylistByLinkForImport(String link) async {
+    final id = PlaylistImportLinks.spotifyPlaylistId(link);
+    if (id == null) {
+      throw Exception(
+        'That does not look like a Spotify playlist link. '
+        'Paste an open.spotify.com/playlist/... link.',
+      );
+    }
+    if (!isSignedIn) {
+      throw const SpotifyAuthExpiredException(
+        'Sign in with Spotify first — Spotify requires an account '
+        'token even for public playlist links.',
+      );
+    }
+    final playlist = await _withValidAccessToken(
+      (token) => SpotifyService.instance.fetchPlaylistById(token, id),
+    );
+    final tracks = await fetchTracksForImport(id);
+    return (playlist: playlist, tracks: tracks);
+  }
+
   Future<List<SpotifyTrackItem>> searchTracks(String query) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
@@ -4425,7 +4592,19 @@ class DwaniSpotifyProvider extends ChangeNotifier {
               .songs;
       if (candidates.isEmpty) return null;
 
-      final best = candidates.first;
+      final best = PlaylistImportMatcher.match(
+            ImportSourceTrack(
+              sourceId: track.id,
+              title: track.title,
+              artists: track.artists,
+              album: track.albumName,
+              durationSeconds:
+                  track.durationMs > 0 ? track.durationMs ~/ 1000 : null,
+              imageUrl: track.imageUrl,
+            ),
+            candidates,
+          ).best ??
+          candidates.first;
       return best.thumbnailUrl.isNotEmpty || track.imageUrl.isEmpty
           ? best
           : SongItem(

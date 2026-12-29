@@ -589,6 +589,29 @@ class JioSaavnService {
     return const [];
   }
 
+  /// Playlist metadata + tracks by id/token (for pasted public links).
+  Future<({JioSaavnPlaylistItem? playlist, List<JioSaavnTrackItem> tracks})>
+      fetchPlaylistDetail(
+    String playlistId, {
+    String? cookie,
+  }) async {
+    final cleanId = playlistId.trim();
+    if (cleanId.isEmpty) {
+      return (playlist: null, tracks: const <JioSaavnTrackItem>[]);
+    }
+    final decoded = await _apiGet(
+      'playlist.getDetails',
+      params: {'listid': cleanId},
+      cookie: cookie,
+    );
+    JioSaavnPlaylistItem? playlist;
+    if (decoded is Map<String, dynamic>) {
+      playlist = parsePlaylistJson(decoded);
+    }
+    final tracks = await fetchPlaylistTracks(cleanId, cookie: cookie);
+    return (playlist: playlist, tracks: tracks);
+  }
+
   Future<List<JioSaavnTrackItem>> _fetchSongsByIds(
     List<String> ids, {
     String? cookie,

@@ -600,22 +600,47 @@ class LocalPlaylist {
   final List<SongItem> songs;
   final int createdAtMs;
 
+  /// Cross-source import metadata (null for hand-made playlists).
+  final String? importSource; // spotify | youtubeMusic | jioSaavn
+  final String? importSourcePlaylistId;
+  final int? importedAtMs;
+
+  /// videoId -> source track id, for re-import dedupe.
+  final Map<String, String> importTrackSourceIds;
+
   const LocalPlaylist({
     required this.id,
     required this.name,
     this.songs = const [],
     required this.createdAtMs,
+    this.importSource,
+    this.importSourcePlaylistId,
+    this.importedAtMs,
+    this.importTrackSourceIds = const {},
   });
+
+  bool get isImported =>
+      importSource != null && importSourcePlaylistId != null;
 
   LocalPlaylist copyWith({
     String? name,
     List<SongItem>? songs,
+    String? importSource,
+    String? importSourcePlaylistId,
+    int? importedAtMs,
+    Map<String, String>? importTrackSourceIds,
   }) =>
       LocalPlaylist(
         id: id,
         name: name ?? this.name,
         songs: songs ?? this.songs,
         createdAtMs: createdAtMs,
+        importSource: importSource ?? this.importSource,
+        importSourcePlaylistId:
+            importSourcePlaylistId ?? this.importSourcePlaylistId,
+        importedAtMs: importedAtMs ?? this.importedAtMs,
+        importTrackSourceIds:
+            importTrackSourceIds ?? this.importTrackSourceIds,
       );
 
   Map<String, dynamic> toJson() => {
@@ -623,16 +648,49 @@ class LocalPlaylist {
         'name': name,
         'songs': songs.map((s) => s.toJson()).toList(),
         'createdAtMs': createdAtMs,
+        if (importSource != null) 'importSource': importSource,
+        if (importSourcePlaylistId != null)
+          'importSourcePlaylistId': importSourcePlaylistId,
+        if (importedAtMs != null) 'importedAtMs': importedAtMs,
+        if (importTrackSourceIds.isNotEmpty)
+          'importTrackSourceIds': importTrackSourceIds,
       };
 
-  factory LocalPlaylist.fromJson(Map<String, dynamic> json) => LocalPlaylist(
-        id: json['id'] as String? ?? '',
-        name: json['name'] as String? ?? 'Playlist',
-        songs: (json['songs'] as List<dynamic>? ?? [])
-            .map((e) => SongItem.fromJson(e as Map<String, dynamic>))
-            .toList(),
-        createdAtMs: json['createdAtMs'] as int? ?? 0,
-      );
+  factory LocalPlaylist.fromJson(Map<String, dynamic> json) {
+    final songs = <SongItem>[];
+    final rawSongs = json['songs'];
+    if (rawSongs is List) {
+      for (final e in rawSongs) {
+        try {
+          if (e is Map) {
+            final song = SongItem.fromJson(Map<String, dynamic>.from(e));
+            if (song.videoId.isNotEmpty) songs.add(song);
+          }
+        } catch (_) {
+          // Skip one corrupt song instead of losing the playlist.
+        }
+      }
+    }
+    final sourceIds = <String, String>{};
+    final rawIds = json['importTrackSourceIds'];
+    if (rawIds is Map) {
+      rawIds.forEach((k, v) {
+        if (k is String && v is String && k.isNotEmpty && v.isNotEmpty) {
+          sourceIds[k] = v;
+        }
+      });
+    }
+    return LocalPlaylist(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? 'Playlist',
+      songs: songs,
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      importSource: json['importSource'] as String?,
+      importSourcePlaylistId: json['importSourcePlaylistId'] as String?,
+      importedAtMs: (json['importedAtMs'] as num?)?.toInt(),
+      importTrackSourceIds: sourceIds,
+    );
+  }
 }
 
 class DwaniRegion {
