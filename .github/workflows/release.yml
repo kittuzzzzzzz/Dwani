@@ -182,7 +182,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item -Path "build\windows\installer\*.exe" -Destination "release-assets\" -Force
-          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "release-assets\dwani-${tag}-windows-x64.zip" -CompressionLevel Optimal
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "release-assets\spotune-${tag}-windows-x64.zip" -CompressionLevel Optimal
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
