@@ -1,5 +1,5 @@
 name: dwani_music
-description: "A new Flutter project."
+description: "Dwani — a cross-platform music player bringing YouTube Music, JioSaavn, and Spotify together with crossfade, offline downloads, lyrics, and listening stats."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
