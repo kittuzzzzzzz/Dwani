@@ -53,6 +53,7 @@ dependencies:
   qr_flutter: ^4.1.0
   share_plus: ^13.3.1
   mobile_scanner: ^7.5.1
+  record: ^7.2.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

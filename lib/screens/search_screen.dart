@@ -12,6 +12,7 @@ import '../widgets/aurora_glass.dart';
 import '../widgets/offline_banner.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
+import 'hum_search_screen.dart';
 
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
@@ -160,20 +161,44 @@ class _SearchScreenState extends State<SearchScreen> {
                     suffixIcon: ValueListenableBuilder<TextEditingValue>(
                       valueListenable: _controller,
                       builder: (context, value, _) {
-                        if (value.text.isEmpty) {
-                          return const SizedBox.shrink();
-                        }
-                        return IconButton(
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () {
-                            _debounce?.cancel();
-                            _controller.clear();
-                            setState(() {
-                              _suggestions = [];
-                              _results = null;
-                              _error = null;
-                            });
-                          },
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (value.text.isNotEmpty)
+                              IconButton(
+                                icon: const Icon(Icons.close_rounded),
+                                onPressed: () {
+                                  _debounce?.cancel();
+                                  _controller.clear();
+                                  setState(() {
+                                    _suggestions = [];
+                                    _results = null;
+                                    _error = null;
+                                  });
+                                },
+                              ),
+                            IconButton(
+                              key: const ValueKey('open_hum_search'),
+                              tooltip: 'Hum to Search (experimental)',
+                              icon: Icon(
+                                Icons.mic_rounded,
+                                color: glass.accentPrimary,
+                              ),
+                              onPressed: () async {
+                                final query =
+                                    await Navigator.of(context).push<String>(
+                                  MaterialPageRoute(
+                                    builder: (_) => const HumSearchScreen(),
+                                  ),
+                                );
+                                if (query != null &&
+                                    query.trim().isNotEmpty &&
+                                    mounted) {
+                                  await _executeSearch(query);
+                                }
+                              },
+                            ),
+                          ],
                         );
                       },
                     ),

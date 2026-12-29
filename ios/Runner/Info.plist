@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Spotune uses the camera only to scan a Listen Together QR code.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Spotune uses the microphone only when you hum a tune for Hum to Search.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Spotune uses your local network only for same-Wi-Fi Listen Together sync.</string>
 	<key>NSAppTransportSecurity</key>
