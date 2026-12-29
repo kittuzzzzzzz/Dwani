@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/music_models.dart';
 import '../services/ai_dj.dart';
 import '../services/animated_cover_service.dart';
+import '../services/artist_eq_memory.dart';
 import '../services/audio_pipeline.dart';
 import '../services/audio_visualizer_service.dart';
 import '../services/background_playback_service.dart';
@@ -79,6 +80,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyLoudnessEnhancerGain = 'dwani_loudness_enhancer_gain_db';
   static const _keySpatialEnabled = 'dwani_spatial_enabled';
   static const _keySpatialStrength = 'dwani_spatial_strength_percent';
+  static const _keyArtistEqMemoryEnabled =
+      'dwani_artist_eq_memory_enabled';
+  static const _keyArtistEqMemoryEntries =
+      'dwani_artist_eq_memory_entries';
   static const MethodChannel _liquidGlassChannel =
       MethodChannel('com.music.dwani.dwani_music/liquid_glass');
 
@@ -124,6 +129,17 @@ class DwaniSettingsProvider extends ChangeNotifier {
   // Audio pipeline hardware effects. Defaults are inert (EQ off/flat,
   // enhancer off at 0 dB) so existing users hear no change.
   AudioPipelineConfig _audioPipeline = AudioPipelineConfig.defaults;
+
+  // Per-artist EQ memory. Off by default so EQ never changes by
+  // surprise; entries only auto-apply once the user opts in (or
+  // explicitly remembers an artist). [_eqMemoryBaseline] is the
+  // manual EQ to restore when a track has no memory, and it is
+  // what gets persisted while a memory is applied — so killing the
+  // app mid-track never makes an artist preset the new default.
+  bool _artistEqMemoryEnabled = false;
+  List<EqMemoryEntry> _eqMemoryEntries = const [];
+  String? _appliedEqMemoryKey;
+  AudioPipelineConfig? _eqMemoryBaseline;
 
   DwaniThemeMode get themeMode => _themeMode;
   HomeStyle get homeStyle => _homeStyle;
@@ -172,6 +188,19 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool get spatialEnabled => _audioPipeline.spatialEnabled;
   double get spatialStrengthPercent =>
       _audioPipeline.spatialStrengthPercent;
+  bool get artistEqMemoryEnabled => _artistEqMemoryEnabled;
+  List<EqMemoryEntry> get eqMemoryEntries =>
+      List.unmodifiable(_eqMemoryEntries);
+
+  /// The memory entry currently auto-applied, if any.
+  EqMemoryEntry? get appliedEqMemoryEntry {
+    final key = _appliedEqMemoryKey;
+    if (key == null) return null;
+    for (final entry in _eqMemoryEntries) {
+      if (entry.key == key) return entry;
+    }
+    return null;
+  }
 
   bool get losslessModuleEnabled => LosslessModuleService.instance.enabled;
   bool get losslessModuleConfigured => LosslessModuleService.instance.isConfigured;
@@ -285,6 +314,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
       spatialStrengthPercent:
           (prefs.getDouble(_keySpatialStrength) ?? 50).clamp(0, 100),
     );
+    _artistEqMemoryEnabled =
+        prefs.getBool(_keyArtistEqMemoryEnabled) ?? false;
+    _eqMemoryEntries =
+        EqMemoryStore.decode(prefs.getString(_keyArtistEqMemoryEntries));
     AudioPipelineEffects.instance.updateConfig(_audioPipeline);
 
     await LosslessModuleService.instance.loadConfig();
@@ -573,10 +606,16 @@ class DwaniSettingsProvider extends ChangeNotifier {
     AudioPipelineEffects.instance.updateConfig(_audioPipeline);
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyEqEnabled, _audioPipeline.equalizerEnabled);
-    await prefs.setString(_keyEqPreset, _audioPipeline.eqPreset.name);
+    // While an artist memory is auto-applied, persist the manual
+    // baseline EQ, not the applied one.
+    final persistEq =
+        (_appliedEqMemoryKey != null && _eqMemoryBaseline != null)
+            ? _eqMemoryBaseline!
+            : _audioPipeline;
+    await prefs.setBool(_keyEqEnabled, persistEq.equalizerEnabled);
+    await prefs.setString(_keyEqPreset, persistEq.eqPreset.name);
     await prefs.setString(
-        _keyEqCustomGains, jsonEncode(_audioPipeline.customEqGainsDb));
+        _keyEqCustomGains, jsonEncode(persistEq.customEqGainsDb));
     await prefs.setBool(_keyLoudnessEnhancerEnabled,
         _audioPipeline.loudnessEnhancerEnabled);
     await prefs.setDouble(
@@ -586,13 +625,22 @@ class DwaniSettingsProvider extends ChangeNotifier {
         _keySpatialStrength, _audioPipeline.spatialStrengthPercent);
   }
 
+  /// A manual EQ change supersedes any auto-applied artist memory:
+  /// the manual setup becomes the new baseline for later tracks.
+  void _clearEqMemoryApplied() {
+    _appliedEqMemoryKey = null;
+    _eqMemoryBaseline = null;
+  }
+
   Future<void> setEqualizerEnabled(bool enabled) async {
     if (_audioPipeline.equalizerEnabled == enabled) return;
+    _clearEqMemoryApplied();
     _audioPipeline = _audioPipeline.copyWith(equalizerEnabled: enabled);
     await _saveAudioPipeline();
   }
 
   Future<void> setEqPreset(EqPreset preset) async {
+    _clearEqMemoryApplied();
     if (preset != EqPreset.vocalReduce) {
       // A manual preset choice supersedes any karaoke restore point.
       _preVocalReducePreset = null;
@@ -621,6 +669,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
 
   Future<void> setVocalReduceEnabled(bool enabled) async {
     if (enabled == vocalReduceEnabled) return;
+    _clearEqMemoryApplied();
     if (enabled) {
       _preVocalReducePreset = _audioPipeline.eqPreset;
       _preVocalReduceEqEnabled = _audioPipeline.equalizerEnabled;
@@ -642,6 +691,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   Future<void> setCustomEqGain(int bandIndex, double gainDb) async {
     if (bandIndex < 0 || bandIndex >= 5) return;
     final gains = List<double>.of(_audioPipeline.customEqGainsDb);
+    _clearEqMemoryApplied();
     _preVocalReducePreset = null;
     _preVocalReduceEqEnabled = null;
     // Start custom curve from what is currently audible.
@@ -691,6 +741,121 @@ class DwaniSettingsProvider extends ChangeNotifier {
     await _saveAudioPipeline();
   }
 
+  Future<void> _saveEqMemory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(
+        _keyArtistEqMemoryEnabled, _artistEqMemoryEnabled);
+    await prefs.setString(
+        _keyArtistEqMemoryEntries, EqMemoryStore.encode(_eqMemoryEntries));
+  }
+
+  /// Restores the manual baseline EQ if a memory is applied.
+  void _restoreEqMemoryBaseline() {
+    final baseline = _eqMemoryBaseline;
+    if (_appliedEqMemoryKey != null && baseline != null) {
+      _audioPipeline = _audioPipeline.copyWith(
+        equalizerEnabled: baseline.equalizerEnabled,
+        eqPreset: baseline.eqPreset,
+        customEqGainsDb: baseline.customEqGainsDb,
+      );
+    }
+    _clearEqMemoryApplied();
+  }
+
+  Future<void> setArtistEqMemoryEnabled(bool enabled) async {
+    if (_artistEqMemoryEnabled == enabled) return;
+    _artistEqMemoryEnabled = enabled;
+    if (!enabled) {
+      // Turning memory off hands EQ back to the manual baseline.
+      _restoreEqMemoryBaseline();
+    }
+    await _saveEqMemory();
+    await _saveAudioPipeline();
+  }
+
+  /// Remembers the current EQ setup for [song]'s primary artist
+  /// (or its genre, when [kind] is [EqMemoryKind.genre] and the
+  /// track carries genre metadata). Remembering is an explicit
+  /// opt-in, so it also turns auto-apply on. Returns false when
+  /// the song has no usable artist/genre name.
+  Future<bool> rememberEqForSong(
+    SongItem song, {
+    EqMemoryKind kind = EqMemoryKind.artist,
+  }) async {
+    final name = kind == EqMemoryKind.artist
+        ? primaryArtistName(song)
+        : (song.genre?.trim().isNotEmpty == true
+            ? song.genre!.trim()
+            : null);
+    if (name == null) return false;
+    final entry = EqMemoryEntry(
+      kind: kind,
+      displayName: name,
+      preset: _audioPipeline.eqPreset,
+      customEqGainsDb: List.of(_audioPipeline.customEqGainsDb),
+      equalizerEnabled: _audioPipeline.equalizerEnabled,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _eqMemoryEntries = EqMemoryStore.upsert(_eqMemoryEntries, entry);
+    _artistEqMemoryEnabled = true;
+    if (_appliedEqMemoryKey == null) {
+      // Current EQ is the manual baseline other artists return to.
+      _eqMemoryBaseline = _audioPipeline;
+    }
+    _appliedEqMemoryKey = entry.key;
+    await _saveEqMemory();
+    await _saveAudioPipeline();
+    return true;
+  }
+
+  Future<void> removeEqMemoryEntry(String key) async {
+    _eqMemoryEntries =
+        _eqMemoryEntries.where((e) => e.key != key).toList();
+    if (_appliedEqMemoryKey == key) {
+      _restoreEqMemoryBaseline();
+    }
+    await _saveEqMemory();
+    await _saveAudioPipeline();
+  }
+
+  Future<void> clearEqMemoryEntries() async {
+    if (_eqMemoryEntries.isEmpty) return;
+    _eqMemoryEntries = const [];
+    _restoreEqMemoryBaseline();
+    await _saveEqMemory();
+    await _saveAudioPipeline();
+  }
+
+  /// Auto-applies EQ memory for a track that just started: the
+  /// artist's (or genre's) remembered setup when one exists, the
+  /// manual baseline otherwise. No-op when memory is off, during
+  /// karaoke vocal reduction (which owns the EQ), and for live
+  /// radio pseudo-tracks.
+  Future<void> applyEqMemoryForSong(SongItem song) async {
+    if (!_artistEqMemoryEnabled) return;
+    if (vocalReduceEnabled) return;
+    if (song.videoId.startsWith('live-radio:')) return;
+    final entry = EqMemoryStore.lookup(_eqMemoryEntries, song);
+    if (entry == null) {
+      if (_appliedEqMemoryKey != null) {
+        _restoreEqMemoryBaseline();
+        await _saveAudioPipeline();
+      }
+      return;
+    }
+    if (_appliedEqMemoryKey == entry.key) return;
+    if (_appliedEqMemoryKey == null) {
+      _eqMemoryBaseline = _audioPipeline;
+    }
+    _appliedEqMemoryKey = entry.key;
+    _audioPipeline = _audioPipeline.copyWith(
+      equalizerEnabled: entry.equalizerEnabled,
+      eqPreset: entry.preset,
+      customEqGainsDb: List.of(entry.customEqGainsDb),
+    );
+    await _saveAudioPipeline();
+  }
+
   /// Resets the whole pipeline to shipped defaults: normalization on
   /// (Balanced), EQ off/flat, spatial off, enhancer off, crossfade 0,
   /// automix off,
@@ -698,6 +863,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
   Future<void> resetAudioPipeline() async {
     _preVocalReducePreset = null;
     _preVocalReduceEqEnabled = null;
+    // Memory auto-apply turns off with the reset; the remembered
+    // entries themselves are user data and are kept.
+    _clearEqMemoryApplied();
+    _artistEqMemoryEnabled = false;
     _audioPipeline = AudioPipelineConfig.defaults;
     _normalizeVolumeEnabled = true;
     _loudnessTarget = LoudnessTarget.balanced;
@@ -712,6 +881,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
     await prefs.setInt(_keyCrossfadeDurationSeconds, 0);
     await prefs.setBool(_keyAutomixEnabled, false);
     await prefs.setInt(_keySleepFadeSeconds, _sleepFadeSeconds);
+    await prefs.setBool(_keyArtistEqMemoryEnabled, false);
     await _saveAudioPipeline();
   }
 
@@ -4086,6 +4256,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
     final song = currentSong;
     if (song == null) return;
 
+    // Per-artist EQ memory follows the track (also into a crossfade
+    // blend, where the incoming track's setup takes over). Recovery
+    // restarts of the same track keep the current EQ.
+    if (!isRecovery && !isLiveRadio) {
+      unawaited(settings.applyEqMemoryForSong(song));
+    }
+
     // Starting a track is an explicit play intent; pause/stop during the
     // load clear this again and are honoured before play() below.
     // Listen Together guests joining a paused host pass autoPlay: false.
@@ -4482,6 +4659,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
         _inStreamSetup = false;
       }
     }
+  }
+
+  /// Applies EQ memory to the currently playing song, e.g. right
+  /// after the user turns the feature on in Audio Pipeline settings.
+  Future<void> applyEqMemoryForCurrentSong() async {
+    final song = currentSong;
+    if (song == null || isLiveRadio) return;
+    await settings.applyEqMemoryForSong(song);
   }
 
   Future<void> retryCurrent() async {

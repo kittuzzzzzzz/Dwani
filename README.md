@@ -43,7 +43,7 @@ Every release includes `SHA256SUMS.txt` so you can verify your download.
 - **Live Radio** — internet FM via the public [Radio Browser](https://www.radio-browser.info) directory: Malayalam FM first, popular Indian stations, search by name/language/country, favorites and recently played, ICY now-playing titles where stations send them, and a LIVE badge with no seeking (your queue is restored when you stop)
 - **Autoplay & radio** — the music keeps going with related tracks
 - **Automix & crossfade** — smooth, equal-power transitions between songs
-- **Audio Pipeline** — the whole signal chain in one screen: normalization, equalizer presets (incl. Malayalam Melody and Wide) with custom bands, Spatial / 3D Audio (Android Virtualizer, per player session) and loudness enhancer on Android, crossfade/automix, and sleep fade
+- **Audio Pipeline** — the whole signal chain in one screen: normalization, equalizer presets (incl. Malayalam Melody and Wide) with custom bands, Spatial / 3D Audio (Android Virtualizer, per player session) and loudness enhancer on Android, per-artist EQ memory, crossfade/automix, and sleep fade
 - **Loudness normalization** — loud and quiet tracks balanced automatically (Quiet / Balanced / Loud targets)
 - **Sleep timer** — fade out gently over 10/30/60 seconds, or stop at the end of the current song
 - **Lyrics** — synced lyrics from multiple providers, with animated cover art

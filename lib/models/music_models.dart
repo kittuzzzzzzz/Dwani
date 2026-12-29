@@ -104,6 +104,11 @@ class SongItem {
   final bool isExplicit;
   final String? views;
 
+  /// Genre when the source metadata provides one. Most sources
+  /// (YouTube Music, JioSaavn, Spotify matches) do not, so this is
+  /// usually null; per-genre EQ memory only engages when present.
+  final String? genre;
+
   const SongItem({
     required this.videoId,
     required this.title,
@@ -115,6 +120,7 @@ class SongItem {
     this.animatedCoverUrl,
     this.isExplicit = false,
     this.views,
+    this.genre,
   });
 
   String get artistText => artists.isEmpty
@@ -179,6 +185,7 @@ class SongItem {
         if (animatedCoverUrl != null) 'animatedCoverUrl': animatedCoverUrl,
         'isExplicit': isExplicit,
         'views': views,
+        if (genre != null) 'genre': genre,
       };
 
   factory SongItem.fromJson(Map<String, dynamic> json) => SongItem(
@@ -196,6 +203,7 @@ class SongItem {
         animatedCoverUrl: json['animatedCoverUrl'] as String?,
         isExplicit: json['isExplicit'] as bool? ?? false,
         views: json['views'] as String?,
+        genre: json['genre'] as String?,
       );
 }
 

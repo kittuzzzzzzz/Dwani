@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/dwani_provider.dart';
+import '../services/artist_eq_memory.dart';
 import '../services/audio_pipeline.dart';
 import '../services/loudness_normalization.dart';
 import '../theme/dwani_theme.dart';
@@ -72,6 +73,8 @@ class AudioPipelineScreen extends StatelessWidget {
                   ),
                 ),
             ],
+            const SizedBox(height: 20),
+            _EqMemoryCard(settings: settings, player: player),
           ],
         ),
       ),
@@ -428,4 +431,157 @@ class _StageCard extends StatelessWidget {
 
   String _freqLabel(double hz) =>
       hz >= 1000 ? '${(hz / 1000).toStringAsFixed(hz >= 10000 ? 0 : 1)}k' : '${hz.round()}';
+}
+
+
+/// Per-artist EQ memory management. Shown on every platform (the
+/// remembered list is yours to manage anywhere), while the EQ it
+/// drives is the Android equalizer stage above.
+class _EqMemoryCard extends StatelessWidget {
+  final DwaniSettingsProvider settings;
+  final DwaniPlayerProvider player;
+
+  const _EqMemoryCard({required this.settings, required this.player});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final glass = DwaniGlassTheme.of(context);
+    final isDark = glass.isDark;
+    final song = player.currentSong;
+    final artist = song == null ? null : primaryArtistName(song);
+    final genre = song?.genre?.trim();
+    final applied = settings.appliedEqMemoryEntry;
+    final entries = settings.eqMemoryEntries;
+
+    return AuroraGlassCard(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.psychology_rounded, color: glass.accentPrimary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Per-artist EQ Memory',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color: isDark ? Colors.white : null,
+                  ),
+                ),
+              ),
+              Switch(
+                value: settings.artistEqMemoryEnabled,
+                activeThumbColor: Colors.white,
+                activeTrackColor: glass.accentPrimary,
+                onChanged: (enabled) async {
+                  await settings.setArtistEqMemoryEnabled(enabled);
+                  if (enabled) {
+                    await player.applyEqMemoryForCurrentSong();
+                  }
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            applied != null
+                ? 'Auto-applied for ${applied.displayName}: '
+                    '${applied.equalizerEnabled ? applied.preset.label : 'EQ off'}. '
+                    'Other artists return to your manual EQ.'
+                : 'Remember an EQ setup per artist and it re-applies '
+                    'when their songs play. Track metadata here has '
+                    'no genre, so memory is per artist'
+                    '${genre != null && genre.isNotEmpty ? ' (this song also carries a genre)' : ''}.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: isDark ? Colors.white60 : null,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                icon: const Icon(Icons.bookmark_add_rounded, size: 18),
+                label: Text(artist == null
+                    ? 'Remember for this artist'
+                    : 'Remember for $artist'),
+                onPressed: song == null || artist == null
+                    ? null
+                    : () async {
+                        final ok =
+                            await settings.rememberEqForSong(song);
+                        if (ok && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  'EQ remembered for $artist — it will '
+                                  'auto-apply to their songs'),
+                            ),
+                          );
+                        }
+                      },
+              ),
+              if (song != null && genre != null && genre.isNotEmpty)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.category_rounded, size: 18),
+                  label: Text('Remember for $genre'),
+                  onPressed: () async {
+                    final ok = await settings.rememberEqForSong(song,
+                        kind: EqMemoryKind.genre);
+                    if (ok && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                              'EQ remembered for genre $genre'),
+                        ),
+                      );
+                    }
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (entries.isEmpty)
+            Text(
+              'No remembered artists yet. Play a song, set the EQ '
+              'you like, then remember it for that artist.',
+              style: theme.textTheme.bodySmall,
+            )
+          else ...[
+            for (final entry in entries)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  entry.kind == EqMemoryKind.artist
+                      ? Icons.person_rounded
+                      : Icons.category_rounded,
+                  size: 20,
+                ),
+                title: Text(entry.displayName,
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(entry.summary),
+                trailing: IconButton(
+                  tooltip: 'Forget ${entry.displayName}',
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  onPressed: () =>
+                      settings.removeEqMemoryEntry(entry.key),
+                ),
+              ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: settings.clearEqMemoryEntries,
+                child: const Text('Forget all'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
