@@ -238,6 +238,15 @@ class _StageCard extends StatelessWidget {
                 )
                 .toList(),
           ),
+          if (settings.eqPreset == EqPreset.vocalReduce) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Karaoke vocal reduction is EQ-based: it cuts the vocal '
+              'mids so the lead voice drops back. It is not true vocal '
+              'removal — the voice stays audible in the mix.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
           const SizedBox(height: 6),
           for (var i = 0; i < EqPreset.canonicalFrequencies.length; i++)
             Row(

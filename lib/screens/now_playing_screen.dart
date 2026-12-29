@@ -21,6 +21,7 @@ import '../widgets/marquee_text.dart';
 import '../widgets/queue_sheet.dart';
 import '../widgets/song_tile.dart';
 import 'detail_screens.dart';
+import 'karaoke_screen.dart';
 
 class NowPlayingScreen extends StatefulWidget {
   const NowPlayingScreen({super.key});
@@ -3176,19 +3177,23 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           padding: const EdgeInsets.fromLTRB(24, 6, 20, 4),
           child: Row(
             children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  statusLabel,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.85),
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+              Flexible(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    statusLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.85),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
@@ -3242,6 +3247,23 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   },
                 ),
               const Spacer(),
+              TextButton.icon(
+                key: const ValueKey('open_karaoke'),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const KaraokeScreen(),
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: DwaniColors.seed,
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.mic_rounded, size: 17),
+                label: const Text(
+                  'Karaoke',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                ),
+              ),
               TextButton.icon(
                 onPressed: () => _showLyricsProviderSheet(context, player),
                 style: TextButton.styleFrom(

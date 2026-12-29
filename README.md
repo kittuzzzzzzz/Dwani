@@ -46,6 +46,7 @@ Every release includes `SHA256SUMS.txt` so you can verify your download.
 - **Loudness normalization** — loud and quiet tracks balanced automatically (Quiet / Balanced / Loud targets)
 - **Sleep timer** — fade out gently over 10/30/60 seconds, or stop at the end of the current song
 - **Lyrics** — synced lyrics from multiple providers, with animated cover art
+- **Karaoke mode** — full-screen sing-along from the lyrics view: word/line-synced highlighting with auto-scroll and tap-a-line seek, Manglish (romanized Malayalam) script modes, plain-lyrics fallback, and an EQ-based Vocal Reduce toggle on Android (cuts the vocal mids; not true vocal removal). No microphone needed
 - **Background playback** with lock-screen / notification controls, plus home-screen widgets
 
 ### Downloads & offline

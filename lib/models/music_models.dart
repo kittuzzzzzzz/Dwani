@@ -398,18 +398,52 @@ class ArtistDetail {
   });
 }
 
+/// One timed word (or syllable segment) inside a [LyricLine], when the
+/// provider supplied word-level timing (TTML spans, enhanced LRC word
+/// tags, LyricsPlus syllables). [spaceAfter] preserves syllable joins:
+/// segments of one word have it false, so joining the segments with
+/// their spacing reproduces the line text.
+class LyricWord {
+  final int timeMs;
+  final int? endTimeMs;
+  final String text;
+  final bool spaceAfter;
+
+  const LyricWord({
+    required this.timeMs,
+    required this.text,
+    this.endTimeMs,
+    this.spaceAfter = true,
+  });
+}
+
 class LyricLine {
   final int timeMs;
   final int? endTimeMs;
   final String text;
   final bool isInstrumental;
 
+  /// Word/syllable timing for karaoke highlighting; empty when the
+  /// provider only gave line timing.
+  final List<LyricWord> words;
+
   const LyricLine({
     required this.timeMs,
     required this.text,
     this.endTimeMs,
     this.isInstrumental = false,
+    this.words = const [],
   });
+
+  bool get hasWordTiming => words.length > 1;
+
+  LyricLine copyWith({int? endTimeMs}) => LyricLine(
+        timeMs: timeMs,
+        endTimeMs: endTimeMs ?? this.endTimeMs,
+        text: text,
+        isInstrumental: isInstrumental,
+        words: words,
+      );
 }
 
 class SyncedLyricCue {
@@ -448,6 +482,9 @@ class LyricsResult {
   });
 
   bool get hasSynced => syncedLines.isNotEmpty;
+
+  /// True when at least one line carries word-level timing.
+  bool get hasWordSynced => syncedLines.any((l) => l.hasWordTiming);
   bool get hasAny =>
       syncedLines.isNotEmpty || (plainLyrics != null && plainLyrics!.trim().isNotEmpty);
 

@@ -129,6 +129,15 @@ enum EqPreset {
   electronic('Electronic', [5, 3, 0, 2, 5]),
   classical('Classical', [3, 2, 0, 2, 3]),
   malayalamMelody('Malayalam Melody', [2, 3, 3, 2, 1]),
+
+  /// Karaoke vocal reduction, EQ-based only: a deep cut through the
+  /// vocal mids (910 Hz / 3.6 kHz canonical bands) with the low end
+  /// and air kept, so the lead voice drops back behind the track.
+  /// This is NOT true vocal removal or source separation — Android
+  /// exposes no public vocal-suppressor audio effect, and an EQ
+  /// cannot remove a voice mixed into the same bands as instruments.
+  /// The label says so wherever it is shown.
+  vocalReduce('Vocal Reduce (EQ)', [3, 1, -10, -8, -2]),
   custom('Custom', [0, 0, 0, 0, 0]);
 
   final String label;

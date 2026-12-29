@@ -581,6 +581,11 @@ class DwaniSettingsProvider extends ChangeNotifier {
   }
 
   Future<void> setEqPreset(EqPreset preset) async {
+    if (preset != EqPreset.vocalReduce) {
+      // A manual preset choice supersedes any karaoke restore point.
+      _preVocalReducePreset = null;
+      _preVocalReduceEqEnabled = null;
+    }
     _audioPipeline = _audioPipeline.copyWith(
       eqPreset: preset,
       // Choosing a preset implies wanting to hear it.
@@ -589,9 +594,44 @@ class DwaniSettingsProvider extends ChangeNotifier {
     await _saveAudioPipeline();
   }
 
+  // EQ state to restore when karaoke vocal reduction is switched
+  // off. Session-only: after a restart with the preset persisted,
+  // switching off falls back to flat/EQ-off.
+  EqPreset? _preVocalReducePreset;
+  bool? _preVocalReduceEqEnabled;
+
+  /// Karaoke vocal reduction is the EQ-based [EqPreset.vocalReduce]
+  /// curve (deep vocal-mid cut), not true vocal removal — Android
+  /// has no public vocal-suppressor audio effect to call.
+  bool get vocalReduceEnabled =>
+      _audioPipeline.equalizerEnabled &&
+      _audioPipeline.eqPreset == EqPreset.vocalReduce;
+
+  Future<void> setVocalReduceEnabled(bool enabled) async {
+    if (enabled == vocalReduceEnabled) return;
+    if (enabled) {
+      _preVocalReducePreset = _audioPipeline.eqPreset;
+      _preVocalReduceEqEnabled = _audioPipeline.equalizerEnabled;
+      _audioPipeline = _audioPipeline.copyWith(
+        eqPreset: EqPreset.vocalReduce,
+        equalizerEnabled: true,
+      );
+    } else {
+      _audioPipeline = _audioPipeline.copyWith(
+        eqPreset: _preVocalReducePreset ?? EqPreset.flat,
+        equalizerEnabled: _preVocalReduceEqEnabled ?? false,
+      );
+      _preVocalReducePreset = null;
+      _preVocalReduceEqEnabled = null;
+    }
+    await _saveAudioPipeline();
+  }
+
   Future<void> setCustomEqGain(int bandIndex, double gainDb) async {
     if (bandIndex < 0 || bandIndex >= 5) return;
     final gains = List<double>.of(_audioPipeline.customEqGainsDb);
+    _preVocalReducePreset = null;
+    _preVocalReduceEqEnabled = null;
     // Start custom curve from what is currently audible.
     if (_audioPipeline.eqPreset != EqPreset.custom) {
       gains.setAll(0, _audioPipeline.effectiveCanonicalGainsDb);
@@ -626,6 +666,8 @@ class DwaniSettingsProvider extends ChangeNotifier {
   /// (Balanced), EQ off/flat, enhancer off, crossfade 0, automix off,
   /// sleep fade 30s.
   Future<void> resetAudioPipeline() async {
+    _preVocalReducePreset = null;
+    _preVocalReduceEqEnabled = null;
     _audioPipeline = AudioPipelineConfig.defaults;
     _normalizeVolumeEnabled = true;
     _loudnessTarget = LoudnessTarget.balanced;

@@ -615,13 +615,8 @@ class LyricsService {
                   synced.isNotEmpty &&
                   synced.last.endTimeMs == null &&
                   timeMs > synced.last.timeMs) {
-                final prev = synced.last;
-                synced[synced.length - 1] = LyricLine(
-                  timeMs: prev.timeMs,
-                  endTimeMs: timeMs,
-                  text: prev.text,
-                  isInstrumental: prev.isInstrumental,
-                );
+                synced[synced.length - 1] =
+                    synced.last.copyWith(endTimeMs: timeMs);
               }
               continue;
             }
@@ -635,6 +630,7 @@ class LyricsService {
                       : null,
                   text: text,
                   isInstrumental: isInstrumentalText(text),
+                  words: _parseLyricsPlusWords(item),
                 ),
               );
             }
@@ -1648,27 +1644,152 @@ class LyricsService {
     return false;
   }
 
+  /// Word/syllable timing from a LyricsPlus line item, when the
+  /// upstream source is word-synced (`syllabus`/`syllables`/`words`
+  /// arrays of {time, duration, text}). Syllable segments that end
+  /// with a space mark a word boundary; glued segments do not.
+  @visibleForTesting
+  static List<LyricWord> parseLyricsPlusWords(Map<String, dynamic> item) =>
+      _parseLyricsPlusWords(item);
+
+  static List<LyricWord> _parseLyricsPlusWords(Map<String, dynamic> item) {
+    final raw = item['syllabus'] ?? item['syllables'] ?? item['words'];
+    if (raw is! List || raw.length < 2) return const [];
+    final words = <LyricWord>[];
+    for (final entry in raw) {
+      if (entry is! Map) continue;
+      final rawText = (entry['text'] ?? '').toString();
+      final text = rawText.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final timeMs = (entry['time'] as num?)?.toInt();
+      if (text.isEmpty || timeMs == null || timeMs < 0) continue;
+      final durationMs = (entry['duration'] as num?)?.toInt();
+      words.add(LyricWord(
+        timeMs: timeMs,
+        endTimeMs: (durationMs != null && durationMs > 0)
+            ? timeMs + durationMs
+            : null,
+        text: text,
+        spaceAfter: rawText.endsWith(' ') || rawText.endsWith('\t'),
+      ));
+    }
+    if (words.length < 2) return const [];
+    words.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final last = words.last;
+    words[words.length - 1] = LyricWord(
+      timeMs: last.timeMs,
+      endTimeMs: last.endTimeMs,
+      text: last.text,
+      spaceAfter: false,
+    );
+    return words;
+  }
+
+  static int _lrcTagMs(String mins, String secs, String? frac) {
+    final fracStr = (frac ?? '0').padRight(3, '0');
+    return ((int.tryParse(mins) ?? 0) * 60 + (int.tryParse(secs) ?? 0)) *
+            1000 +
+        (int.tryParse(fracStr.substring(0, 3)) ?? 0);
+  }
+
+  /// Word timing from enhanced LRC: `<mm:ss.xx>word` tags inside the
+  /// line. Text before the first tag (when present) starts at the
+  /// line time. Returns empty when the line has no word tags.
+  static List<LyricWord> _parseEnhancedLrcWords(
+    String content,
+    int lineTimeMs,
+  ) {
+    final tagRegex = RegExp(r'<(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?>');
+    final tags = tagRegex.allMatches(content).toList();
+    if (tags.isEmpty) return const [];
+
+    final segments = <({int timeMs, String raw})>[];
+    final head = content.substring(0, tags.first.start);
+    if (head.trim().isNotEmpty) {
+      segments.add((timeMs: lineTimeMs, raw: head));
+    }
+    for (var i = 0; i < tags.length; i++) {
+      final start = tags[i].end;
+      final end = i + 1 < tags.length ? tags[i + 1].start : content.length;
+      segments.add((
+        timeMs: _lrcTagMs(
+          tags[i].group(1) ?? '0',
+          tags[i].group(2) ?? '0',
+          tags[i].group(3),
+        ),
+        raw: content.substring(start, end),
+      ));
+    }
+
+    final words = <LyricWord>[];
+    for (var i = 0; i < segments.length; i++) {
+      final raw = segments[i].raw;
+      final text = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (text.isEmpty) continue;
+      words.add(LyricWord(
+        timeMs: segments[i].timeMs,
+        endTimeMs: i + 1 < segments.length ? segments[i + 1].timeMs : null,
+        text: text,
+        // A trailing space in the raw segment (or a multi-word
+        // segment) means a word boundary follows; glued syllable
+        // segments have none.
+        spaceAfter: raw.endsWith(' ') || raw.endsWith('\t'),
+      ));
+    }
+    if (words.length < 2) return const [];
+    // The final word never needs a trailing space.
+    final last = words.last;
+    words[words.length - 1] = LyricWord(
+      timeMs: last.timeMs,
+      endTimeMs: last.endTimeMs,
+      text: last.text,
+      spaceAfter: false,
+    );
+    return words;
+  }
+
   static List<LyricLine> parseLrc(String lrc) {
     final regex = RegExp(r'\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]');
     final wordTagRegex = RegExp(r'<\d{1,2}:\d{2}(?:\.\d{1,3})?>');
-    final rawEntries = <({int timeMs, String text})>[];
+    final rawEntries =
+        <({int timeMs, String text, List<LyricWord> words})>[];
 
     for (final rawLine in lrc.split('\n')) {
       final matches = regex.allMatches(rawLine).toList();
       if (matches.isEmpty) continue;
-      final text = rawLine
-          .replaceAll(regex, '')
+      final content = rawLine.replaceAll(regex, '');
+      final text = content
           .replaceAll(wordTagRegex, '')
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
 
+      final firstTimeMs = _lrcTagMs(
+        matches.first.group(1) ?? '0',
+        matches.first.group(2) ?? '0',
+        matches.first.group(3),
+      );
+      final baseWords = _parseEnhancedLrcWords(content, firstTimeMs);
+
       for (final m in matches) {
-        final mins = int.tryParse(m.group(1) ?? '0') ?? 0;
-        final secs = int.tryParse(m.group(2) ?? '0') ?? 0;
-        final fracStr = (m.group(3) ?? '0').padRight(3, '0');
-        final millis = int.tryParse(fracStr.substring(0, 3)) ?? 0;
-        final timeMs = (mins * 60 + secs) * 1000 + millis;
-        rawEntries.add((timeMs: timeMs, text: text));
+        final timeMs = _lrcTagMs(
+          m.group(1) ?? '0',
+          m.group(2) ?? '0',
+          m.group(3),
+        );
+        // A repeated line ([t1][t2]same words) shifts its word tags
+        // by the same delta as the line time.
+        final shift = timeMs - firstTimeMs;
+        final words = shift == 0
+            ? baseWords
+            : baseWords
+                .map((w) => LyricWord(
+                      timeMs: w.timeMs + shift,
+                      endTimeMs:
+                          w.endTimeMs == null ? null : w.endTimeMs! + shift,
+                      text: w.text,
+                      spaceAfter: w.spaceAfter,
+                    ))
+                .toList();
+        rawEntries.add((timeMs: timeMs, text: text, words: words));
       }
     }
 
@@ -1679,13 +1800,8 @@ class LyricsService {
         if (lines.isNotEmpty &&
             lines.last.endTimeMs == null &&
             entry.timeMs > lines.last.timeMs) {
-          final prev = lines.last;
-          lines[lines.length - 1] = LyricLine(
-            timeMs: prev.timeMs,
-            endTimeMs: entry.timeMs,
-            text: prev.text,
-            isInstrumental: prev.isInstrumental,
-          );
+          lines[lines.length - 1] =
+              lines.last.copyWith(endTimeMs: entry.timeMs);
         }
         continue;
       }
@@ -1694,6 +1810,7 @@ class LyricsService {
           timeMs: entry.timeMs,
           text: entry.text,
           isInstrumental: isInstrumentalText(entry.text),
+          words: entry.words,
         ),
       );
     }
@@ -1727,8 +1844,8 @@ class LyricsService {
       final endTimeMs =
           (parsedEndMs != null && parsedEndMs > timeMs) ? parsedEndMs : null;
 
-      var inner = match.group(2) ?? '';
-      inner = inner.replaceAll(
+      final rawInner = match.group(2) ?? '';
+      var inner = rawInner.replaceAll(
         RegExp(r'<br\s*/?>', caseSensitive: false),
         ' ',
       );
@@ -1744,12 +1861,95 @@ class LyricsService {
           endTimeMs: endTimeMs,
           text: inner,
           isInstrumental: isInstrumentalText(inner),
+          words: _parseTtmlSpanWords(rawInner),
         ),
       );
     }
 
     lines.sort((a, b) => a.timeMs.compareTo(b.timeMs));
     return lines;
+  }
+
+  /// Word/syllable timing from TTML `<span begin="…" end="…">` leaves
+  /// inside one `<p>`. Wrapper spans (e.g. background-vocal groups)
+  /// carry no direct text and are skipped; their leaf spans are
+  /// captured. Returns empty for line-synced TTML without timed spans.
+  static List<LyricWord> _parseTtmlSpanWords(String inner) {
+    final spanRegex = RegExp(
+      r'<span\b([^>]*)>([^<]*)',
+      caseSensitive: false,
+    );
+    final beginAttrRegex = RegExp(
+      r'\bbegin\s*=\s*["\x27]([^"\x27]+)["\x27]',
+      caseSensitive: false,
+    );
+    final endAttrRegex = RegExp(
+      r'\bend\s*=\s*["\x27]([^"\x27]+)["\x27]',
+      caseSensitive: false,
+    );
+    final durAttrRegex = RegExp(
+      r'\bdur\s*=\s*["\x27]([^"\x27]+)["\x27]',
+      caseSensitive: false,
+    );
+
+    final words = <LyricWord>[];
+    for (final match in spanRegex.allMatches(inner)) {
+      final attrs = match.group(1) ?? '';
+      final beginMatch = beginAttrRegex.firstMatch(attrs);
+      if (beginMatch == null) continue;
+      final timeMs = _parseTtmlTimestamp(beginMatch.group(1) ?? '');
+      if (timeMs == null) continue;
+      final rawText = match.group(2) ?? '';
+      final text = _decodeXmlEntities(rawText)
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (text.isEmpty) continue;
+
+      int? endTimeMs;
+      final endMatch = endAttrRegex.firstMatch(attrs);
+      if (endMatch != null) {
+        final parsed = _parseTtmlTimestamp(endMatch.group(1) ?? '');
+        if (parsed != null && parsed > timeMs) endTimeMs = parsed;
+      }
+      if (endTimeMs == null) {
+        final durMatch = durAttrRegex.firstMatch(attrs);
+        if (durMatch != null) {
+          final dur = _parseTtmlTimestamp(durMatch.group(1) ?? '');
+          if (dur != null && dur > 0) endTimeMs = timeMs + dur;
+        }
+      }
+
+      // A word boundary follows when the span text itself ends with
+      // whitespace or whitespace sits between this span's closing
+      // tag(s) and the next tag. Glued syllables have neither.
+      var rest = inner.substring(match.end);
+      rest = rest.replaceFirst(
+        RegExp(r'^(\s*</span>)+', caseSensitive: false),
+        '',
+      );
+      final spaceAfter = rawText.endsWith(' ') ||
+          rawText.endsWith('\t') ||
+          rest.startsWith(' ') ||
+          rest.startsWith('\t') ||
+          rest.startsWith('\n');
+
+      words.add(LyricWord(
+        timeMs: timeMs,
+        endTimeMs: endTimeMs,
+        text: text,
+        spaceAfter: spaceAfter,
+      ));
+    }
+    if (words.length < 2) return const [];
+    words.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final last = words.last;
+    words[words.length - 1] = LyricWord(
+      timeMs: last.timeMs,
+      endTimeMs: last.endTimeMs,
+      text: last.text,
+      spaceAfter: false,
+    );
+    return words;
   }
 
   static int? _parseTtmlTimestamp(String raw) {
