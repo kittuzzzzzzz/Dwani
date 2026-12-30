@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="640" viewBox="0 0 400 640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071224"/>
+      <stop offset="1" stop-color="#0b2a4a"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="640" fill="url(#bg)"/>
+  <rect x="45" y="35" width="310" height="540" rx="36" fill="#ffffff" fill-opacity="0.06" stroke="#38bdf8" stroke-opacity="0.45"/>
+  <circle cx="200" cy="140" r="46" fill="#38bdf8" fill-opacity="0.35"/>
+  <text x="200" y="150" text-anchor="middle" font-family="sans-serif" font-size="34" fill="#e0f2fe">&#9835;</text>
+  <text x="200" y="225" text-anchor="middle" font-family="sans-serif" font-size="26" font-weight="bold" fill="#f8fafc">Now Playing</text>
+  <rect x="70" y="250" width="260" height="54" rx="14" fill="#ffffff" fill-opacity="0.10"/><circle cx="102" cy="277" r="15" fill="#38bdf8" fill-opacity="0.55"/><text x="130" y="283" font-family="sans-serif" font-size="16" fill="#e2e8f0">Album artwork</text><rect x="70" y="320" width="260" height="54" rx="14" fill="#ffffff" fill-opacity="0.10"/><circle cx="102" cy="347" r="15" fill="#38bdf8" fill-opacity="0.55"/><text x="130" y="353" font-family="sans-serif" font-size="16" fill="#e2e8f0">Synced lyrics</text><rect x="70" y="390" width="260" height="54" rx="14" fill="#ffffff" fill-opacity="0.10"/><circle cx="102" cy="417" r="15" fill="#38bdf8" fill-opacity="0.55"/><text x="130" y="423" font-family="sans-serif" font-size="16" fill="#e2e8f0">Queue  •  Like  •  Next</text>
+  <rect x="0" y="592" width="400" height="48" fill="#f59e0b"/>
+  <text x="200" y="622" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#1c1917">PREVIEW - mock, not a real screenshot</text>
+  <text x="200" y="40" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#94a3b8">Crossfade, lyrics, karaoke</text>
+</svg>
