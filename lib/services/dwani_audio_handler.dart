@@ -4,6 +4,7 @@ import 'package:just_audio/just_audio.dart' as ja;
 
 import '../models/music_models.dart';
 import 'audio_pipeline.dart';
+import 'lock_screen_artwork.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 
@@ -35,6 +36,12 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> Function(Duration)? onSeekRequested;
   Future<void> Function()? onStopRequested;
   bool Function()? isBackgroundPlayEnabled;
+
+  /// Full-size square lock-screen artwork (default). When false the
+  /// remote thumbnail is handed to the OS as-is ("Standard").
+  bool fullLockScreenArtwork = true;
+  SongItem? _nowPlayingSong;
+  Duration? _nowPlayingDuration;
 
   static Future<DwaniAudioHandler?> initIfSupported() async {
     if (instance != null) return instance;
@@ -68,11 +75,17 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
 
   DwaniAudioHandler._();
 
-  static MediaItem toMediaItem(SongItem song, {Duration? duration}) {
+  static MediaItem toMediaItem(
+    SongItem song, {
+    Duration? duration,
+    Uri? artUriOverride,
+  }) {
     final primaryArt = song.highResThumbnail;
     final resolvedArt = ArtworkImage.resolvedUrlFor(primaryArt) ??
         (primaryArt.isNotEmpty ? primaryArt : song.thumbnailUrl);
-    final artUri = resolvedArt.isNotEmpty ? Uri.tryParse(resolvedArt) : null;
+    final upgraded = LockScreenArtwork.upgradeArtworkUrl(resolvedArt);
+    final artUri = artUriOverride ??
+        (upgraded.isNotEmpty ? Uri.tryParse(upgraded) : null);
     return MediaItem(
       id: song.videoId,
       album: (song.album != null && song.album!.name.isNotEmpty)
@@ -80,16 +93,46 @@ class DwaniAudioHandler extends BaseAudioHandler with SeekHandler {
           : 'Spotune',
       title: song.title,
       artist: song.artistText,
+      genre: song.genre,
       duration: duration ??
           (song.durationSeconds != null && song.durationSeconds! > 0
               ? Duration(seconds: song.durationSeconds!)
               : null),
       artUri: artUri,
+      playable: true,
     );
   }
 
   void updateNowPlaying(SongItem song, {Duration? duration}) {
+    _nowPlayingSong = song;
+    _nowPlayingDuration = duration;
+    // Immediate item with the best remote artwork so controls and
+    // metadata appear instantly, then swap in the cached square
+    // full-size file the lock screens prefer. iOS/Android decide
+    // the layout; supplying square high-res art is what makes the
+    // artwork render large instead of as a small thumbnail.
     mediaItem.add(toMediaItem(song, duration: duration));
+    if (!fullLockScreenArtwork) return;
+    final songId = song.videoId;
+    LockScreenArtwork.resolveSquareArtwork(song).then((fileUri) {
+      if (fileUri == null) return;
+      if (_nowPlayingSong?.videoId != songId) return;
+      if (!fullLockScreenArtwork) return;
+      mediaItem.add(toMediaItem(
+        song,
+        duration: _nowPlayingDuration ?? duration,
+        artUriOverride: fileUri,
+      ));
+    }).catchError((_) {});
+  }
+
+  /// Apply the Lock Screen Artwork setting live to the current track.
+  void setFullLockScreenArtwork(bool full) {
+    fullLockScreenArtwork = full;
+    final song = _nowPlayingSong;
+    if (song != null) {
+      updateNowPlaying(song, duration: _nowPlayingDuration);
+    }
   }
 
   void updateQueueItems(List<SongItem> songs) {

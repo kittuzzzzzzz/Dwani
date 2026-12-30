@@ -979,6 +979,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Background Art',
       'Blur',
       'Album Art Background',
+      'Lock Screen',
+      'Lock Screen Artwork',
+      'Now Playing Artwork',
     ]);
     final showStorage = _matchesQuery([
       'Storage',
@@ -1927,6 +1930,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                                 onTap: () => settings.setVisualizerEnabled(
                                   !settings.visualizerEnabled,
+                                ),
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Lock Screen Artwork',
+                                subtitle: settings.fullLockScreenArtwork
+                                    ? 'Full: large square album art on the lock screen and media notification. iOS/Android decide the layout; Spotune supplies full-size art.'
+                                    : 'Standard: original thumbnail on the lock screen. Turn on for large square album art.',
+                                trailing: Switch(
+                                  value: settings.fullLockScreenArtwork,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setFullLockScreenArtwork(val),
+                                ),
+                                onTap: () =>
+                                    settings.setFullLockScreenArtwork(
+                                  !settings.fullLockScreenArtwork,
                                 ),
                               ),
                               _SettingsGlassDivider(isDark: isDark),

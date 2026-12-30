@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/music_models.dart';
+import 'lock_screen_artwork.dart';
 
 class BackgroundPlaybackService {
   BackgroundPlaybackService._() {
@@ -74,7 +75,8 @@ class BackgroundPlaybackService {
         'title': song?.title ?? '',
         'artist': song?.artistText ?? '',
         'album': song?.album?.name ?? 'Spotune',
-        'artworkUrl': song?.highResThumbnail ?? '',
+        'artworkUrl': LockScreenArtwork.upgradeArtworkUrl(
+            song?.highResThumbnail ?? ''),
         'isPlaying': isPlaying,
         'hasNext': hasNext,
         'hasPrevious': hasPrevious,

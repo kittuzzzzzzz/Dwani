@@ -73,6 +73,8 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyBackgroundAlbumArtBlur =
       'dwani_background_album_art_blur';
   static const _keyVisualizerEnabled = 'dwani_visualizer_enabled';
+  static const _keyFullLockScreenArtwork =
+      'dwani_full_lock_screen_artwork';
   static const _keySmartDownloadsEnabled = 'dwani_smart_downloads_enabled';
   static const _keySmartDownloadLiked = 'dwani_smart_download_liked';
   static const _keySmartWifiOnly = 'dwani_smart_download_wifi_only';
@@ -132,6 +134,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
   // (existing behaviour); turning it off stops native audio capture
   // entirely, which also saves battery and avoids the mic permission.
   bool _visualizerEnabled = true;
+  // Full-size square artwork on the iOS/Android lock screen and
+  // media notification. On by default; "Standard" hands the OS the
+  // remote thumbnail unchanged.
+  bool _fullLockScreenArtwork = true;
   bool _smartDownloadsEnabled = false;
   bool _smartDownloadLiked = true;
   bool _smartWifiOnly = true;
@@ -188,6 +194,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool get canvasFullCoverEnabled => _canvasFullCoverEnabled;
   bool get backgroundAlbumArtEnabled => _backgroundAlbumArtEnabled;
   bool get visualizerEnabled => _visualizerEnabled;
+  bool get fullLockScreenArtwork => _fullLockScreenArtwork;
   double get backgroundAlbumArtBlur => _backgroundAlbumArtBlur;
   bool get smartDownloadsEnabled => _smartDownloadsEnabled;
   bool get smartDownloadLiked => _smartDownloadLiked;
@@ -315,6 +322,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
           BackgroundAlbumArt.defaultBlurSigma,
     );
     _visualizerEnabled = prefs.getBool(_keyVisualizerEnabled) ?? true;
+    _fullLockScreenArtwork =
+        prefs.getBool(_keyFullLockScreenArtwork) ?? true;
+    DwaniAudioHandler.instance?.fullLockScreenArtwork =
+        _fullLockScreenArtwork;
     if (!_visualizerEnabled) {
       unawaited(AudioVisualizerService.instance.stop());
     }
@@ -563,6 +574,15 @@ class DwaniSettingsProvider extends ChangeNotifier {
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyVisualizerEnabled, enabled);
+  }
+
+  Future<void> setFullLockScreenArtwork(bool full) async {
+    if (_fullLockScreenArtwork == full) return;
+    _fullLockScreenArtwork = full;
+    notifyListeners();
+    DwaniAudioHandler.instance?.setFullLockScreenArtwork(full);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyFullLockScreenArtwork, full);
   }
 
   Future<void> setBackgroundAlbumArtBlur(double blur) async {
