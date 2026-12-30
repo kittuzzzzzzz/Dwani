@@ -1004,6 +1004,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ]);
     final showAbout = _matchesQuery([
       'About',
+      'Last Pause',
+      'Auto Pause',
       'GitHub',
       'Source Code',
       'Report an Issue',
@@ -2426,6 +2428,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     );
                                   }
                                 },
+                              ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Last Pause Reason',
+                                subtitle: player.lastPauseReasonLabel ??
+                                    'No pause recorded yet',
+                                trailingValue: player.lastPauseAt == null
+                                    ? null
+                                    : '${player.lastPauseAt!.hour.toString().padLeft(2, '0')}:${player.lastPauseAt!.minute.toString().padLeft(2, '0')}',
                               ),
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(

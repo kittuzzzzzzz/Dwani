@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../providers/dwani_provider.dart';
 import '../services/app_update_service.dart';
 import '../services/home_widget_service.dart';
+import '../services/playback_guard.dart';
 import '../widgets/app_update_sheet.dart';
 import '../widgets/liquid_glass_nav_bar.dart';
 import '../widgets/mini_player.dart';
@@ -125,7 +126,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       final settings = context.read<DwaniSettingsProvider>();
       if (!settings.backgroundPlayEnabled) {
         final player = context.read<DwaniPlayerProvider>();
-        unawaited(player.pauseIfPlaying());
+        unawaited(player.pauseIfPlaying(
+          reason: PlaybackPauseReason.backgroundDisabled,
+        ));
       }
     }
   }

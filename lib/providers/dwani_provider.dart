@@ -28,6 +28,7 @@ import '../services/lossless_module_service.dart';
 import '../services/listening_stats.dart';
 import '../services/live_radio.dart';
 import '../services/loudness_normalization.dart';
+import '../services/playback_guard.dart';
 import '../services/playlist_import.dart';
 import '../services/lyrics_romanizer.dart';
 import '../services/lyrics_service.dart';
@@ -1840,6 +1841,50 @@ class DwaniPlayerProvider extends ChangeNotifier {
   int _completedGen = -1;
   bool _handlingCompletion = false;
   bool _pausedByAudioFocus = false;
+
+  // ---- Auto-pause defence (see services/playback_guard.dart) ----
+  // An interruption pause must not clear _wantsPlayback, and an
+  // unexpected system pause while intent is "playing" is resumed a
+  // bounded number of times. _lastPauseReason makes the next
+  // "it paused by itself" report diagnosable from Settings > About.
+  bool _userPausedDuringInterruption = false;
+  bool _interruptionDuckActive = false;
+  PlaybackPauseReason? _lastPauseReason;
+  DateTime? _lastPauseAt;
+  final List<String> _pauseReasonLog = [];
+  Timer? _unexpectedPauseTimer;
+  int _watchdogResumeAttempts = 0;
+  int _crossfadeFromIndex = -1;
+
+  PlaybackPauseReason? get lastPauseReason => _lastPauseReason;
+  DateTime? get lastPauseAt => _lastPauseAt;
+  String? get lastPauseReasonLabel => _lastPauseReason?.label;
+  List<String> get pauseReasonLog => List.unmodifiable(_pauseReasonLog);
+
+  @visibleForTesting
+  bool get debugPausedByAudioFocus => _pausedByAudioFocus;
+
+  @visibleForTesting
+  int get debugWatchdogResumeAttempts => _watchdogResumeAttempts;
+
+  /// Test hook: shrink watchdog backoff so tests don't wait seconds.
+  @visibleForTesting
+  Duration? debugWatchdogDelayOverride;
+
+  /// Test hook replacing the platform resume (no real player in
+  /// unit tests; without it resume falls into stream recovery).
+  @visibleForTesting
+  Future<void> Function()? debugResumeOverride;
+
+  void _recordPauseReason(PlaybackPauseReason reason) {
+    _lastPauseReason = reason;
+    _lastPauseAt = DateTime.now();
+    _pauseReasonLog.add('${reason.name} @ ${_lastPauseAt!.toIso8601String()}');
+    if (_pauseReasonLog.length > 20) _pauseReasonLog.removeAt(0);
+    if (kDebugMode) {
+      debugPrint('[spotune-pause] ${reason.name}');
+    }
+  }
   Timer? _crossfadeTimer;
   bool _isCrossfading = false;
   bool _crossfadeStarted = false;
@@ -2753,14 +2798,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
   // User volume x sleep fade gain x normalization gain, capped at 1.0
   // so a quiet-track boost fills headroom but never clips.
   double get _effectiveVolume => LoudnessNormalization.composeVolume(
-        userVolume: _volume,
+        userVolume: _interruptionDuckActive ? min(_volume, 0.3) : _volume,
         sleepFadeGain: _sleepFadeGain,
         normalizationGainDb: _appliedNormGainDb,
         alarmFadeGain: _alarmFadeGain,
       );
 
   double get _outgoingEffectiveVolume => LoudnessNormalization.composeVolume(
-        userVolume: _volume,
+        userVolume: _interruptionDuckActive ? min(_volume, 0.3) : _volume,
         sleepFadeGain: _sleepFadeGain,
         normalizationGainDb: _outgoingNormGainDb,
         alarmFadeGain: _alarmFadeGain,
@@ -2838,8 +2883,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
       _sessionSubs.add(
         session.becomingNoisyEventStream.listen((_) {
           if (_disposed) return;
-          if (_isPlaying) {
-            unawaited(_pauseInternal());
+          // Headphones unplugged / Bluetooth dropped: pause and stay
+          // paused (standard behaviour), including while a track is
+          // still loading so it cannot start on the loudspeaker.
+          if (_isPlaying || (_wantsPlayback && _isLoading)) {
+            _pausedByAudioFocus = false;
+            unawaited(
+              _pauseInternal(reason: PlaybackPauseReason.becomingNoisy),
+            );
           }
         }),
       );
@@ -2849,34 +2900,39 @@ class DwaniPlayerProvider extends ChangeNotifier {
           if (event.begin) {
             switch (event.type) {
               case AudioInterruptionType.duck:
-                unawaited(
-                  _justPlayer?.setVolume(
-                    LoudnessNormalization.composeVolume(
-                      userVolume: min(_volume, 0.3),
-                      sleepFadeGain: _sleepFadeGain,
-                      normalizationGainDb: _appliedNormGainDb,
-                      alarmFadeGain: _alarmFadeGain,
-                    ),
-                  ),
-                );
+                _interruptionDuckActive = true;
+                _applyEffectiveVolume();
               case AudioInterruptionType.pause:
               case AudioInterruptionType.unknown:
-                if (_isPlaying) {
+                // Pause WITHOUT clearing play intent or cancelling
+                // the sleep timer: this is not the user taking
+                // control. Mark it even while loading/buffering
+                // (_isPlaying false) so the end event can resume.
+                if (_wantsPlayback && currentSong != null) {
                   _pausedByAudioFocus = true;
-                  unawaited(_pauseInternal());
+                  _userPausedDuringInterruption = false;
+                  _recordPauseReason(PlaybackPauseReason.interruption);
+                  unawaited(_pauseForInterruption());
                 }
             }
           } else {
-            switch (event.type) {
-              case AudioInterruptionType.duck:
-                _applyEffectiveVolume();
-              case AudioInterruptionType.pause:
-                if (_pausedByAudioFocus) {
-                  _pausedByAudioFocus = false;
-                  unawaited(_resumeInternal());
-                }
-              case AudioInterruptionType.unknown:
-                break;
+            // Any interruption ending restores ducked volume; pause
+            // AND unknown endings resume (unknown previously fell
+            // through and left the song paused mid-track forever).
+            _interruptionDuckActive = false;
+            _applyEffectiveVolume();
+            if (event.type == AudioInterruptionType.duck) return;
+            final shouldResume =
+                PlaybackGuardPolicy.shouldResumeAfterInterruption(
+              pausedByInterruption: _pausedByAudioFocus,
+              wantsPlayback: _wantsPlayback,
+              userPausedDuringInterruption: _userPausedDuringInterruption,
+              hasTrack: currentSong != null,
+            );
+            _pausedByAudioFocus = false;
+            if (shouldResume) {
+              _recordPauseReason(PlaybackPauseReason.watchdogResume);
+              unawaited(_resumeInternal());
             }
           }
         }),
@@ -2886,7 +2942,138 @@ class DwaniPlayerProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _pauseInternal() async {
+  /// Pause for an audio-focus interruption. Unlike [_pauseInternal]
+  /// this keeps [_wantsPlayback] and any armed sleep timer: playback
+  /// is expected to resume when the interruption ends.
+  Future<void> _pauseForInterruption() async {
+    _unexpectedPauseTimer?.cancel();
+    _cancelCrossfade(stopOutgoing: true);
+    if (_useJustAudio) {
+      await _justPlayer?.pause();
+      await _outgoingJustPlayer?.pause();
+    } else {
+      await _fallbackPlayer?.pause();
+      await _outgoingFallbackPlayer?.pause();
+    }
+    _syncBackgroundNotification();
+  }
+
+  bool get _nearTrackEnd =>
+      !isLiveRadio &&
+      _duration > Duration.zero &&
+      (_duration - _position) <= const Duration(seconds: 3);
+
+  bool get _isUnexpectedPause => PlaybackGuardPolicy.isUnexpectedPause(
+        wantsPlayback: _wantsPlayback,
+        isPlaying: _isPlaying,
+        isLoading: _isLoading || _inStreamSetup,
+        isCrossfading: _isCrossfading,
+        pausedByInterruption: _pausedByAudioFocus,
+        hasError: _errorMessage != null,
+        hasTrack: currentSong != null,
+        nearTrackEnd: _nearTrackEnd,
+      );
+
+  /// The engine reported paused while intent is still "playing" and
+  /// nothing in the app asked for it (OEM battery management, a
+  /// focus loss that bypassed the interruption stream, a stray
+  /// media button). Resume a bounded number of times; manual pause,
+  /// sleep expiry, errors and end-of-queue all clear the guards
+  /// this checks, so they are never fought.
+  void _maybeScheduleUnexpectedPauseResume() {
+    if (_disposed || !_isUnexpectedPause) return;
+    if (_unexpectedPauseTimer?.isActive == true) return;
+    _recordPauseReason(PlaybackPauseReason.external);
+    _scheduleWatchdogCheck(
+      debugWatchdogDelayOverride ??
+          PlaybackGuardPolicy.watchdogDelayForAttempt(
+            _watchdogResumeAttempts + 1,
+          ),
+    );
+  }
+
+  void _scheduleWatchdogCheck(Duration delay) {
+    _unexpectedPauseTimer?.cancel();
+    _unexpectedPauseTimer = Timer(delay, () {
+      if (_disposed) return;
+      if (_isPlaying) {
+        _watchdogResumeAttempts = 0;
+        return;
+      }
+      final shouldResume = PlaybackGuardPolicy.shouldWatchdogResume(
+        attemptsSoFar: _watchdogResumeAttempts,
+        wantsPlayback: _wantsPlayback,
+        isPlaying: _isPlaying,
+        isLoading: _isLoading || _inStreamSetup,
+        isCrossfading: _isCrossfading,
+        pausedByInterruption: _pausedByAudioFocus,
+        hasError: _errorMessage != null,
+        hasTrack: currentSong != null,
+        nearTrackEnd: _nearTrackEnd,
+      );
+      if (!shouldResume) return;
+      _watchdogResumeAttempts++;
+      _recordPauseReason(PlaybackPauseReason.watchdogResume);
+      unawaited(_resumeInternal());
+      // Verify the resume actually took; if the engine is still
+      // paused (focus still held elsewhere), retry within budget.
+      _scheduleWatchdogCheck(
+        debugWatchdogDelayOverride ??
+            PlaybackGuardPolicy.watchdogDelayForAttempt(
+              _watchdogResumeAttempts + 1,
+            ),
+      );
+    });
+  }
+
+  void _onPlaybackRunning() {
+    _watchdogResumeAttempts = 0;
+    _unexpectedPauseTimer?.cancel();
+    _unexpectedPauseTimer = null;
+  }
+
+  @visibleForTesting
+  void debugSimulateInterruption({required bool begin, bool unknown = false}) {
+    if (begin) {
+      if (_wantsPlayback && currentSong != null) {
+        _pausedByAudioFocus = true;
+        _userPausedDuringInterruption = false;
+        _recordPauseReason(PlaybackPauseReason.interruption);
+        unawaited(_pauseForInterruption());
+      }
+    } else {
+      _interruptionDuckActive = false;
+      final shouldResume = PlaybackGuardPolicy.shouldResumeAfterInterruption(
+        pausedByInterruption: _pausedByAudioFocus,
+        wantsPlayback: _wantsPlayback,
+        userPausedDuringInterruption: _userPausedDuringInterruption,
+        hasTrack: currentSong != null,
+      );
+      _pausedByAudioFocus = false;
+      if (shouldResume) {
+        _recordPauseReason(PlaybackPauseReason.watchdogResume);
+        unawaited(_resumeInternal());
+      }
+    }
+  }
+
+  @visibleForTesting
+  void debugSimulateExternalPause() {
+    _isPlaying = false;
+    _maybeScheduleUnexpectedPauseResume();
+    notifyListeners();
+  }
+
+  Future<void> _pauseInternal({
+    PlaybackPauseReason reason = PlaybackPauseReason.user,
+  }) async {
+    _recordPauseReason(reason);
+    if (_pausedByAudioFocus) {
+      // Deliberate pause during a call/interruption: the
+      // interruption ending must not auto-resume over it.
+      _userPausedDuringInterruption = true;
+    }
+    _unexpectedPauseTimer?.cancel();
     // Pausing while the sleep fade is running (or with stop-after-song
     // armed) means the user is taking control: cancel the timer and
     // restore full volume instead of fading under them.
@@ -2913,6 +3100,19 @@ class DwaniPlayerProvider extends ChangeNotifier {
   Future<void> _resumeInternal() async {
     _wantsPlayback = true;
     if (_isPlaying || currentSong == null) return;
+    final resumeOverride = debugResumeOverride;
+    if (resumeOverride != null) {
+      await resumeOverride();
+      if (!_isLoading && currentSong != null) {
+        _scheduleWatchdogCheck(
+          debugWatchdogDelayOverride ??
+              PlaybackGuardPolicy.watchdogDelayForAttempt(
+                _watchdogResumeAttempts + 1,
+              ),
+        );
+      }
+      return;
+    }
     if (_useJustAudio) {
       unawaited(_audioSession?.setActive(true));
       final player = _justPlayer;
@@ -2928,14 +3128,28 @@ class DwaniPlayerProvider extends ChangeNotifier {
       await _fallbackPlayer?.resume();
     }
     _syncBackgroundNotification();
+    // If the engine silently stays paused (audio focus still held
+    // by another app), the watchdog retries within its budget.
+    if (!_isLoading && currentSong != null) {
+      _scheduleWatchdogCheck(
+        debugWatchdogDelayOverride ??
+            PlaybackGuardPolicy.watchdogDelayForAttempt(
+              _watchdogResumeAttempts + 1,
+            ),
+      );
+    }
   }
 
-  Future<void> pauseIfPlaying() async {
+  Future<void> pauseIfPlaying({
+    PlaybackPauseReason reason = PlaybackPauseReason.user,
+  }) async {
     _pausedByAudioFocus = false;
-    await _pauseInternal();
+    await _pauseInternal(reason: reason);
   }
 
   Future<void> stopPlayback() async {
+    _recordPauseReason(PlaybackPauseReason.stop);
+    _unexpectedPauseTimer?.cancel();
     _pausedByAudioFocus = false;
     endAiDj();
     _liveStation = null;
@@ -3077,6 +3291,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _playerSubs.add(
       player.playerStateStream.listen((state) {
         _isPlaying = state.playing;
+        if (state.playing) {
+          _onPlaybackRunning();
+        } else if (state.processingState == ja.ProcessingState.ready) {
+          // Paused with a ready source while intent is playing:
+          // nobody in the app asked for this pause.
+          _maybeScheduleUnexpectedPauseResume();
+        }
         if (state.processingState == ja.ProcessingState.buffering ||
             state.processingState == ja.ProcessingState.loading) {
           _armStallWatchdog(_loadGeneration);
@@ -3176,6 +3397,11 @@ class DwaniPlayerProvider extends ChangeNotifier {
         (state) {
           if (_disposed) return;
           _isPlaying = state == PlayerState.playing;
+          if (_isPlaying) {
+            _onPlaybackRunning();
+          } else if (state == PlayerState.paused) {
+            _maybeScheduleUnexpectedPauseResume();
+          }
           if (_isPlaying && !_isLoading) {
             _cancelStallWatchdog();
             _consecutiveStreamFailures = 0;
@@ -3377,6 +3603,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
 
     final gen = _loadGeneration;
     _crossfadeTriggeredGen = gen;
+    _crossfadeFromIndex = _currentIndex;
     _isCrossfading = true;
     _crossfadeFadeDuration = fadeDuration;
     _crossfadeStarted = false;
@@ -3561,6 +3788,95 @@ class DwaniPlayerProvider extends ChangeNotifier {
     }
   }
 
+  /// A crossfade's incoming track failed terminally while the
+  /// outgoing track is still loaded: put the outgoing track back
+  /// instead of stopping the song that was still playing. Returns
+  /// false when there is nothing to restore (caller falls back to
+  /// normal failure handling). The failed track stays next in the
+  /// queue and is retried by normal completion advance.
+  bool _restoreOutgoingAfterCrossfadeFailure() {
+    final fromIndex = _crossfadeFromIndex;
+    final hasOutgoing =
+        _outgoingJustPlayer != null || _outgoingFallbackPlayer != null;
+    if (!_isCrossfading ||
+        !PlaybackGuardPolicy.shouldRestoreOutgoingOnCrossfadeFailure(
+          outgoingExists: hasOutgoing,
+          wantsPlayback: _wantsPlayback,
+          hasOutgoingIndex: fromIndex >= 0 && fromIndex < _queue.length,
+        )) {
+      return false;
+    }
+    _crossfadeTimer?.cancel();
+    _crossfadeTimer = null;
+    _autoSkipTimer?.cancel();
+    _cancelStallWatchdog();
+    _normRampTimer?.cancel();
+    _normRampTimer = null;
+    // Invalidate timers/futures tied to the failed incoming load.
+    _loadGeneration++;
+    _crossfadeTriggeredGen = _loadGeneration;
+    _completedGen = -1;
+    _isCrossfading = false;
+    _crossfadeStarted = false;
+    _crossfadeProgress = 0.0;
+    _crossfadeFromIndex = -1;
+    _currentIndex = fromIndex;
+    _currentLoudnessDb = _outgoingLoudnessDb;
+    _appliedNormGainDb = _outgoingNormGainDb;
+    _errorMessage = null;
+    _isLoading = false;
+    _inStreamSetup = false;
+    _recordPauseReason(PlaybackPauseReason.streamError);
+    if (_useJustAudio) {
+      final incoming = _justPlayer;
+      final outgoing = _outgoingJustPlayer!;
+      _outgoingJustPlayer = null;
+      _justPlayer = outgoing;
+      _bindJustPlayerListeners(outgoing);
+      _position = outgoing.position;
+      _duration = outgoing.duration ?? _duration;
+      _isPlaying = outgoing.playing;
+      if (incoming != null && incoming != outgoing) {
+        unawaited(incoming.stop().catchError((Object _) {}));
+        if (incoming != DwaniAudioHandler.instance?.player) {
+          AudioPipelineEffects.instance.unregister(incoming);
+          unawaited(incoming.dispose().catchError((Object _) {}));
+        }
+      }
+      _applyEffectiveVolume();
+      if (!_isPlaying &&
+          outgoing.processingState != ja.ProcessingState.completed) {
+        unawaited(_audioSession?.setActive(true));
+        unawaited(outgoing.play().catchError((Object _) {}));
+      }
+    } else {
+      final incoming = _fallbackPlayer;
+      final outgoing = _outgoingFallbackPlayer!;
+      _outgoingFallbackPlayer = null;
+      _fallbackPlayer = outgoing;
+      _bindFallbackPlayerListeners(outgoing);
+      _isPlaying = outgoing.state == PlayerState.playing;
+      if (incoming != null && incoming != outgoing) {
+        unawaited(incoming.stop().catchError((Object _) {}));
+        unawaited(incoming.dispose().catchError((Object _) {}));
+      }
+      _applyEffectiveVolume();
+      if (!_isPlaying) {
+        unawaited(outgoing.resume().catchError((Object _) {}));
+      }
+    }
+    final song = currentSong;
+    if (song != null) {
+      DwaniAudioHandler.instance?.updateNowPlaying(
+        song,
+        duration: _duration > Duration.zero ? _duration : null,
+      );
+    }
+    notifyListeners();
+    _syncBackgroundNotification();
+    return true;
+  }
+
   void _onFallbackCompleteEvent() {
     if (isLiveRadio) {
       if (!_disposed && !_isLoading && _wantsPlayback) {
@@ -3585,6 +3901,8 @@ class DwaniPlayerProvider extends ChangeNotifier {
         // Stop after this song wins over repeat-one, queue advance, and
         // autoplay radio append.
         _clearSleepTimer(restoreVolume: false);
+        _recordPauseReason(PlaybackPauseReason.sleepTimer);
+        _unexpectedPauseTimer?.cancel();
         _wantsPlayback = false;
         _cancelCrossfade(stopOutgoing: true);
         _isPlaying = false;
@@ -3632,6 +3950,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
           return;
         }
       }
+      _recordPauseReason(PlaybackPauseReason.trackComplete);
+      _unexpectedPauseTimer?.cancel();
+      _wantsPlayback = false;
       _isPlaying = false;
       _position = Duration.zero;
       notifyListeners();
@@ -4437,6 +4758,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
     if (_disposed || gen != _loadGeneration || !_wantsPlayback) return;
     await _startCurrentTrack(
       isRecovery: true,
+      // Keep the outgoing crossfade track alive while recovering the
+      // incoming one; if recovery ultimately fails, final-failure
+      // handling restores it instead of leaving silence.
+      isCrossfade: _isCrossfading,
       excludeClients: Set<String>.unmodifiable(_failedClientsForTrack),
       resumePosition: resume,
     );
@@ -4452,6 +4777,13 @@ class DwaniPlayerProvider extends ChangeNotifier {
   }) {
     if (_disposed || gen != _loadGeneration) return;
     _logStreamFailure('final', error);
+    if (_isCrossfading && _restoreOutgoingAfterCrossfadeFailure()) {
+      // The song that was playing keeps playing; the failed track
+      // is retried when this one completes.
+      return;
+    }
+    _recordPauseReason(PlaybackPauseReason.streamError);
+    _unexpectedPauseTimer?.cancel();
     if (_isCrossfading) {
       _cancelCrossfade(stopOutgoing: true);
     }
@@ -4678,7 +5010,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _activeStreamInfo = null;
     _inStreamSetup = true;
     _completedGen = -1;
-    _pausedByAudioFocus = false;
+    // Keep _pausedByAudioFocus: if an interruption is active and the
+    // system pauses this new track too, its end must still resume.
+    if (autoPlay) _userPausedDuringInterruption = false;
     _isLoading = true;
     _errorMessage = null;
     _position = resumePosition;
@@ -4762,9 +5096,14 @@ class DwaniPlayerProvider extends ChangeNotifier {
           unawaited(
             _justPlayer!.play().catchError((Object _) {
               if (_disposed || gen != _loadGeneration) return;
+              if (_isCrossfading &&
+                  _restoreOutgoingAfterCrossfadeFailure()) {
+                return;
+              }
               if (_isCrossfading) {
                 _cancelCrossfade(stopOutgoing: true);
               }
+              _recordPauseReason(PlaybackPauseReason.streamError);
               _isLoading = false;
               _isPlaying = false;
               _errorMessage = 'Unable to play downloaded "${song.title}".';
@@ -4797,6 +5136,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
       // Offline Mode: a non-downloaded song cannot stream. Say so plainly
       // instead of failing obscurely in the resolver.
       if (_isOffline) {
+        if (_isCrossfading && _restoreOutgoingAfterCrossfadeFailure()) {
+          return;
+        }
         if (_isCrossfading) {
           _cancelCrossfade(stopOutgoing: true);
         }
@@ -5012,9 +5354,10 @@ class DwaniPlayerProvider extends ChangeNotifier {
         _syncBackgroundNotification();
         return;
       }
-      if (isCrossfade) {
-        _cancelCrossfade(stopOutgoing: true);
-      }
+      // During a crossfade the outgoing track keeps playing while
+      // recovery retries the incoming one; final-failure handling
+      // restores it if recovery gives up. Cancelling here used to
+      // stop the still-playing song mid-transition.
       if (_canRecoverTrack(song)) {
         await _triggerStreamRecovery(song, gen, error: e);
         return;
@@ -5263,6 +5606,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
       // instead of starting a second load or being ignored.
       _wantsPlayback = !_wantsPlayback;
       if (!_wantsPlayback) {
+        _recordPauseReason(PlaybackPauseReason.user);
+        if (_pausedByAudioFocus) _userPausedDuringInterruption = true;
+        _unexpectedPauseTimer?.cancel();
         _cancelSleepTimerForManualAction();
         _cancelCrossfade(stopOutgoing: true);
       }
@@ -5271,6 +5617,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
       return;
     }
     if (_isPlaying) {
+      _recordPauseReason(PlaybackPauseReason.user);
+      if (_pausedByAudioFocus) _userPausedDuringInterruption = true;
+      _unexpectedPauseTimer?.cancel();
       _cancelSleepTimerForManualAction();
       _wantsPlayback = false;
       _cancelCrossfade(stopOutgoing: true);
@@ -5665,6 +6014,9 @@ class DwaniPlayerProvider extends ChangeNotifier {
     _sleepTimerDuration = null;
     // Honoured even if a track is still loading when the timer fires:
     // _honourPauseIntent stops the load from auto-playing.
+    _recordPauseReason(PlaybackPauseReason.sleepTimer);
+    _unexpectedPauseTimer?.cancel();
+    _pausedByAudioFocus = false;
     _wantsPlayback = false;
     _cancelCrossfade(stopOutgoing: true);
     if (_useJustAudio) {
@@ -5807,6 +6159,7 @@ class DwaniPlayerProvider extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _unexpectedPauseTimer?.cancel();
     settings.removeListener(_onExternalDepsChanged);
     library.removeListener(_onExternalDepsChanged);
     if (ShakeToSkipService.instance.onShakeTriggered == _handleShakeTriggered) {
