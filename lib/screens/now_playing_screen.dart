@@ -17,6 +17,7 @@ import '../services/sleep_timer.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/animated_cover_artwork.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/background_album_art.dart';
 import '../widgets/marquee_text.dart';
 import '../widgets/queue_sheet.dart';
 import '../widgets/song_tile.dart';
@@ -218,6 +219,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         context.select<DwaniSettingsProvider, bool>(
       (s) => s.animatedCoverArtEnabled,
     );
+    final backgroundArtEnabled =
+        context.select<DwaniSettingsProvider, bool>(
+      (s) => s.backgroundAlbumArtEnabled,
+    );
+    final backgroundArtBlur =
+        context.select<DwaniSettingsProvider, double>(
+      (s) => s.backgroundAlbumArtBlur,
+    );
     final animatedCover =
         context.select<DwaniPlayerProvider, AnimatedCoverArt?>(
       (p) => p.animatedCoverArt,
@@ -298,6 +307,16 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   ),
                 ),
               ),
+              if (backgroundArtEnabled &&
+                  !(effectiveFullCoverArt && !isWide))
+                Positioned.fill(
+                  child: BackgroundAlbumArt(
+                    song: song,
+                    blurSigma: backgroundArtBlur,
+                    scrimColor: bgBottom,
+                    scrimOpacity: _showLyrics ? 0.72 : 0.52,
+                  ),
+                ),
               if (effectiveFullCoverArt && !isWide)
                 Positioned.fill(
                   child: _buildFullCoverBackdrop(

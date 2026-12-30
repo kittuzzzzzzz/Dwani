@@ -972,6 +972,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Home Style',
       'YouTube Music style',
       'Quick picks',
+      'Background Album Art',
+      'Background Art',
+      'Blur',
+      'Album Art Background',
     ]);
     final showStorage = _matchesQuery([
       'Storage',
@@ -1857,6 +1861,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   !settings.fullCoverArtEnabled,
                                 ),
                               ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Background Album Art',
+                                subtitle:
+                                    'Blurred cover art behind Now Playing, karaoke and the mini player.',
+                                trailing: Switch(
+                                  value: settings.backgroundAlbumArtEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) => settings
+                                      .setBackgroundAlbumArtEnabled(val),
+                                ),
+                                onTap: () =>
+                                    settings.setBackgroundAlbumArtEnabled(
+                                  !settings.backgroundAlbumArtEnabled,
+                                ),
+                              ),
+                              if (settings.backgroundAlbumArtEnabled)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                      16, 0, 16, 12),
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      activeTrackColor: glass.accentPrimary,
+                                      inactiveTrackColor: isDark
+                                          ? Colors.white
+                                              .withValues(alpha: 0.14)
+                                          : Colors.black
+                                              .withValues(alpha: 0.12),
+                                      thumbColor: Colors.white,
+                                      overlayColor: glass.accentPrimary
+                                          .withValues(alpha: 0.18),
+                                    ),
+                                    child: Slider(
+                                      value: settings.backgroundAlbumArtBlur,
+                                      min: 0,
+                                      max: 60,
+                                      divisions: 30,
+                                      label:
+                                          'Blur ${settings.backgroundAlbumArtBlur.round()}',
+                                      onChanged: (val) => settings
+                                          .setBackgroundAlbumArtBlur(val),
+                                    ),
+                                  ),
+                                ),
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(
                                 isDark: isDark,

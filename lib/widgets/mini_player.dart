@@ -7,6 +7,7 @@ import '../screens/live_radio_screen.dart' show LiveBadge;
 import '../screens/now_playing_screen.dart';
 import '../theme/dwani_theme.dart';
 import 'artwork_image.dart';
+import 'background_album_art.dart';
 import 'liquid_glass_surface.dart';
 
 DwaniLibraryProvider? _maybeWatchLibrary(BuildContext context) {
@@ -177,6 +178,12 @@ class MiniPlayer extends StatelessWidget {
     final liquidGlassActive = context.select<DwaniSettingsProvider, bool>(
       (s) => s.isLiquidGlassActive,
     );
+    final backgroundArtEnabled = context.select<DwaniSettingsProvider, bool>(
+      (s) => s.backgroundAlbumArtEnabled,
+    );
+    final backgroundArtBlur = context.select<DwaniSettingsProvider, double>(
+      (s) => s.backgroundAlbumArtBlur,
+    );
     final player = context.read<DwaniPlayerProvider>();
     final library = _maybeWatchLibrary(context);
     final isLiked = library?.isLiked(song.videoId) ?? false;
@@ -286,7 +293,20 @@ class MiniPlayer extends StatelessWidget {
           tintColor: glassTint,
           tintOpacity: isLight ? 0.44 : 0.34,
           fallbackDecoration: fallbackDecoration,
-          child: Column(
+          child: Stack(
+            children: [
+              if (backgroundArtEnabled)
+                Positioned.fill(
+                  child: BackgroundAlbumArt(
+                    song: song,
+                    blurSigma: backgroundArtBlur,
+                    scrimColor:
+                        isLight ? Colors.white : const Color(0xFF060710),
+                    scrimOpacity: isLight ? 0.72 : 0.62,
+                    borderRadius: 20,
+                  ),
+                ),
+              Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (isCyber)
@@ -455,6 +475,8 @@ class MiniPlayer extends StatelessWidget {
                   dominantColor: dominantColor,
                   isCyber: false,
                 ),
+            ],
+              ),
             ],
           ),
         ),

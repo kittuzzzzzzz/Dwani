@@ -43,6 +43,7 @@ import '../services/windows_audio_proxy.dart';
 import '../services/ytmusic_service.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/background_album_art.dart';
 
 enum DwaniRepeatMode { off, all, one }
 
@@ -66,6 +67,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
   static const _keyAnimatedCoverProvider = 'dwani_animated_cover_provider';
   static const _keyFullCoverArt = 'dwani_full_cover_art_enabled';
   static const _keyCanvasFullCover = 'dwani_canvas_full_cover_enabled';
+  static const _keyBackgroundAlbumArt =
+      'dwani_background_album_art_enabled';
+  static const _keyBackgroundAlbumArtBlur =
+      'dwani_background_album_art_blur';
   static const _keySmartDownloadsEnabled = 'dwani_smart_downloads_enabled';
   static const _keySmartDownloadLiked = 'dwani_smart_download_liked';
   static const _keySmartWifiOnly = 'dwani_smart_download_wifi_only';
@@ -117,6 +122,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
       AnimatedCoverProviderPreference.auto;
   bool _fullCoverArtEnabled = false;
   bool _canvasFullCoverEnabled = true;
+  // Blurred album-art backdrop in Now Playing / karaoke / mini
+  // player. On by default; blur is user-adjustable.
+  bool _backgroundAlbumArtEnabled = true;
+  double _backgroundAlbumArtBlur = BackgroundAlbumArt.defaultBlurSigma;
   bool _smartDownloadsEnabled = false;
   bool _smartDownloadLiked = true;
   bool _smartWifiOnly = true;
@@ -171,6 +180,8 @@ class DwaniSettingsProvider extends ChangeNotifier {
       _animatedCoverProvider;
   bool get fullCoverArtEnabled => _fullCoverArtEnabled;
   bool get canvasFullCoverEnabled => _canvasFullCoverEnabled;
+  bool get backgroundAlbumArtEnabled => _backgroundAlbumArtEnabled;
+  double get backgroundAlbumArtBlur => _backgroundAlbumArtBlur;
   bool get smartDownloadsEnabled => _smartDownloadsEnabled;
   bool get smartDownloadLiked => _smartDownloadLiked;
   bool get smartWifiOnly => _smartWifiOnly;
@@ -290,6 +301,12 @@ class DwaniSettingsProvider extends ChangeNotifier {
     }
     _fullCoverArtEnabled = prefs.getBool(_keyFullCoverArt) ?? false;
     _canvasFullCoverEnabled = prefs.getBool(_keyCanvasFullCover) ?? true;
+    _backgroundAlbumArtEnabled =
+        prefs.getBool(_keyBackgroundAlbumArt) ?? true;
+    _backgroundAlbumArtBlur = BackgroundAlbumArt.clampBlur(
+      prefs.getDouble(_keyBackgroundAlbumArtBlur) ??
+          BackgroundAlbumArt.defaultBlurSigma,
+    );
     _smartDownloadsEnabled =
         prefs.getBool(_keySmartDownloadsEnabled) ?? false;
     _smartDownloadLiked = prefs.getBool(_keySmartDownloadLiked) ?? true;
@@ -514,6 +531,23 @@ class DwaniSettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyCanvasFullCover, enabled);
+  }
+
+  Future<void> setBackgroundAlbumArtEnabled(bool enabled) async {
+    if (_backgroundAlbumArtEnabled == enabled) return;
+    _backgroundAlbumArtEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyBackgroundAlbumArt, enabled);
+  }
+
+  Future<void> setBackgroundAlbumArtBlur(double blur) async {
+    final clamped = BackgroundAlbumArt.clampBlur(blur);
+    if (_backgroundAlbumArtBlur == clamped) return;
+    _backgroundAlbumArtBlur = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_keyBackgroundAlbumArtBlur, clamped);
   }
 
   Future<void> setAudioQuality(AudioQualityTier tier) async {

@@ -11,6 +11,7 @@ import '../services/karaoke_lyrics.dart';
 import '../services/lyrics_romanizer.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/background_album_art.dart';
 
 /// Full-screen karaoke mode: synced lyrics with the current line
 /// emphasized and word-by-word highlighting (real word timing when
@@ -133,18 +134,30 @@ class _KaraokeScreenState extends State<KaraokeScreen> {
     return Scaffold(
       key: const ValueKey('karaoke_screen'),
       backgroundColor: const Color(0xFF060710),
-      body: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Color.lerp(const Color(0xFF0A0B18), dominant, 0.38)!,
-              const Color(0xFF060710),
-            ],
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color.lerp(const Color(0xFF0A0B18), dominant, 0.38)!,
+                  const Color(0xFF060710),
+                ],
+              ),
+            ),
           ),
-        ),
-        child: SafeArea(
+          if (settings.backgroundAlbumArtEnabled && song != null)
+            Positioned.fill(
+              child: BackgroundAlbumArt(
+                song: song,
+                blurSigma: settings.backgroundAlbumArtBlur,
+                scrimOpacity: 0.68,
+              ),
+            ),
+          SafeArea(
           child: song == null
               ? _buildNothingPlaying(context)
               : Column(
@@ -156,7 +169,8 @@ class _KaraokeScreenState extends State<KaraokeScreen> {
                     _buildControls(player),
                   ],
                 ),
-        ),
+          ),
+        ],
       ),
     );
   }
