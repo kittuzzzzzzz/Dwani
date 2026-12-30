@@ -15,6 +15,7 @@ import '../widgets/offline_banner.dart';
 import '../widgets/song_tile.dart';
 import '../widgets/section_widgets.dart';
 import 'ai_dj_screen.dart';
+import 'daily_mix_screen.dart';
 import 'detail_screens.dart';
 import 'live_radio_screen.dart';
 import 'ytm_signin_screen.dart';
@@ -342,6 +343,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 SliverToBoxAdapter(
                   child: _OfflineDownloadsSection(library: library),
                 ),
+              // Daily Mix: one personalised playlist per day, in
+              // both home styles and while offline (downloads mix).
+              const SliverToBoxAdapter(child: DailyMixCard()),
               // Glowing Neon Glass Mood Filter Pills
               SliverToBoxAdapter(
                 child: SizedBox(

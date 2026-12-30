@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import 'package:dwani_music/providers/daily_mix_provider.dart';
 import 'package:dwani_music/providers/dwani_provider.dart';
 import 'package:dwani_music/providers/live_radio_provider.dart';
 import 'package:dwani_music/providers/playlist_auto_sync_provider.dart';
@@ -32,6 +33,11 @@ Future<void> main() async {
     library: library,
   );
   final liveRadio = DwaniLiveRadioProvider();
+  final dailyMix = DwaniDailyMixProvider(
+    settings: settings,
+    library: library,
+    smartDownloads: smartDownloads,
+  );
   final player = DwaniPlayerProvider(
     library: library,
     settings: settings,
@@ -56,6 +62,11 @@ Future<void> main() async {
     AppUpdateService.instance.loadConfig(),
   ]);
 
+  // After the library/settings/connectivity: Daily Mix generation
+  // reads taste + offline state, so it must not race their loads.
+  // load() itself only restores prefs; generation is unawaited.
+  await dailyMix.load();
+
   // After the library: a pending alarm firing starts playback from
   // liked/playlists/downloads, which must already be loaded.
   await wakeAlarm.load();
@@ -76,6 +87,7 @@ Future<void> main() async {
       player: player,
       wakeAlarm: wakeAlarm,
       playlistAutoSync: playlistAutoSync,
+      dailyMix: dailyMix,
     ),
   );
 
@@ -99,6 +111,7 @@ class DwaniApp extends StatefulWidget {
   final DwaniPlayerProvider? player;
   final DwaniWakeAlarmProvider? wakeAlarm;
   final DwaniPlaylistAutoSyncProvider? playlistAutoSync;
+  final DwaniDailyMixProvider? dailyMix;
 
   const DwaniApp({
     super.key,
@@ -112,6 +125,7 @@ class DwaniApp extends StatefulWidget {
     this.player,
     this.wakeAlarm,
     this.playlistAutoSync,
+    this.dailyMix,
   });
 
   @override
@@ -122,6 +136,8 @@ class _DwaniAppState extends State<DwaniApp> {
   late final DwaniSmartDownloadsProvider _smart;
   late final DwaniPlayerProvider _player;
   late final DwaniWakeAlarmProvider _wakeAlarm;
+  late final DwaniDailyMixProvider _dailyMix;
+  bool _ownsDailyMix = false;
   bool _ownsPlayer = false;
   bool _ownsWakeAlarm = false;
 
@@ -151,10 +167,22 @@ class _DwaniAppState extends State<DwaniApp> {
     if (_ownsWakeAlarm) {
       unawaited(_wakeAlarm.load());
     }
+    _ownsDailyMix = widget.dailyMix == null;
+    _dailyMix =
+        widget.dailyMix ??
+        DwaniDailyMixProvider(
+          settings: widget.settings,
+          library: widget.library,
+          smartDownloads: _smart,
+        );
+    if (_ownsDailyMix) {
+      unawaited(_dailyMix.load());
+    }
   }
 
   @override
   void dispose() {
+    if (_ownsDailyMix) _dailyMix.dispose();
     if (_ownsWakeAlarm) _wakeAlarm.dispose();
     if (_ownsPlayer) _player.dispose();
     super.dispose();
@@ -194,6 +222,7 @@ class _DwaniAppState extends State<DwaniApp> {
         ChangeNotifierProvider.value(value: _wakeAlarm),
         if (widget.playlistAutoSync != null)
           ChangeNotifierProvider.value(value: widget.playlistAutoSync!),
+        ChangeNotifierProvider.value(value: _dailyMix),
       ],
       child: Consumer<DwaniSettingsProvider>(
         builder: (context, settingsProvider, _) {

@@ -41,6 +41,7 @@ Every release includes `SHA256SUMS.txt` so you can verify your download.
 - **Playlist import & auto-sync** — import Spotify / YouTube Music / JioSaavn playlists; imported playlists re-sync weekly (per-playlist toggle, manual "Sync now"), adding only new songs and never removing any
 
 ### Playback
+- **Daily Mix** — a fresh 25-song playlist every morning, built from your liked songs, top artists and recent listening plus mood-of-the-day discovery (Malayalam-weighted when you listen that way), avoiding yesterday's mix; offline it is made from your downloads, and new users get popular Malayalam & charts until their taste builds up. Play, shuffle, refresh, or save it as a playlist from the home card
 - **Live Radio** — internet FM via the public [Radio Browser](https://www.radio-browser.info) directory: Malayalam FM first, popular Indian stations, search by name/language/country, favorites and recently played, ICY now-playing titles where stations send them, and a LIVE badge with no seeking (your queue is restored when you stop)
 - **Autoplay & radio** — the music keeps going with related tracks
 - **Automix & crossfade** — smooth, equal-power transitions between songs
