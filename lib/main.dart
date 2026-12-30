@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import 'package:dwani_music/providers/dwani_provider.dart';
 import 'package:dwani_music/providers/live_radio_provider.dart';
+import 'package:dwani_music/providers/playlist_auto_sync_provider.dart';
 import 'package:dwani_music/providers/wake_alarm_provider.dart';
 import 'package:dwani_music/screens/main_shell.dart';
 import 'package:dwani_music/screens/wake_alarm_screen.dart';
@@ -37,6 +38,12 @@ Future<void> main() async {
     smartDownloads: smartDownloads,
   );
   final wakeAlarm = DwaniWakeAlarmProvider(player: player);
+  final playlistAutoSync = DwaniPlaylistAutoSyncProvider(
+    library: library,
+    settings: settings,
+    spotify: spotify,
+    jioSaavn: jioSaavn,
+  );
   await Future.wait([
     settings.load(),
     library.load(),
@@ -68,7 +75,16 @@ Future<void> main() async {
       liveRadio: liveRadio,
       player: player,
       wakeAlarm: wakeAlarm,
+      playlistAutoSync: playlistAutoSync,
     ),
+  );
+
+  // Weekly re-sync of imported playlists: check on launch (slightly
+  // delayed so first paint/playback are never blocked). Failures
+  // leave playlists untouched and surface in the playlist UI.
+  unawaited(
+    Future<void>.delayed(const Duration(seconds: 3))
+        .then((_) => playlistAutoSync.syncDueOnLaunch()),
   );
 }
 
@@ -82,6 +98,7 @@ class DwaniApp extends StatefulWidget {
   final DwaniLiveRadioProvider? liveRadio;
   final DwaniPlayerProvider? player;
   final DwaniWakeAlarmProvider? wakeAlarm;
+  final DwaniPlaylistAutoSyncProvider? playlistAutoSync;
 
   const DwaniApp({
     super.key,
@@ -94,6 +111,7 @@ class DwaniApp extends StatefulWidget {
     this.liveRadio,
     this.player,
     this.wakeAlarm,
+    this.playlistAutoSync,
   });
 
   @override
@@ -174,6 +192,8 @@ class _DwaniAppState extends State<DwaniApp> {
         ChangeNotifierProvider.value(value: ListenTogetherLan.instance),
         ChangeNotifierProvider.value(value: _player),
         ChangeNotifierProvider.value(value: _wakeAlarm),
+        if (widget.playlistAutoSync != null)
+          ChangeNotifierProvider.value(value: widget.playlistAutoSync!),
       ],
       child: Consumer<DwaniSettingsProvider>(
         builder: (context, settingsProvider, _) {

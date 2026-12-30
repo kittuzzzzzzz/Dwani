@@ -653,6 +653,14 @@ class LocalPlaylist {
   /// videoId -> source track id, for re-import dedupe.
   final Map<String, String> importTrackSourceIds;
 
+  /// Weekly auto-sync for imported playlists. Defaults on for
+  /// imported playlists; the user can turn it off per playlist.
+  final bool autoSyncEnabled;
+
+  /// Last successful auto/manual re-sync (epoch ms). Falls back to
+  /// [importedAtMs] for playlists imported before this existed.
+  final int? lastSyncedAtMs;
+
   const LocalPlaylist({
     required this.id,
     required this.name,
@@ -662,10 +670,18 @@ class LocalPlaylist {
     this.importSourcePlaylistId,
     this.importedAtMs,
     this.importTrackSourceIds = const {},
+    this.autoSyncEnabled = true,
+    this.lastSyncedAtMs,
   });
 
   bool get isImported =>
       importSource != null && importSourcePlaylistId != null;
+
+  /// Auto-sync only ever applies to imported playlists.
+  bool get effectiveAutoSync => isImported && autoSyncEnabled;
+
+  /// When this playlist last synced (or was imported), if known.
+  int? get lastSyncMs => lastSyncedAtMs ?? importedAtMs;
 
   LocalPlaylist copyWith({
     String? name,
@@ -674,6 +690,8 @@ class LocalPlaylist {
     String? importSourcePlaylistId,
     int? importedAtMs,
     Map<String, String>? importTrackSourceIds,
+    bool? autoSyncEnabled,
+    int? lastSyncedAtMs,
   }) =>
       LocalPlaylist(
         id: id,
@@ -686,6 +704,8 @@ class LocalPlaylist {
         importedAtMs: importedAtMs ?? this.importedAtMs,
         importTrackSourceIds:
             importTrackSourceIds ?? this.importTrackSourceIds,
+        autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
+        lastSyncedAtMs: lastSyncedAtMs ?? this.lastSyncedAtMs,
       );
 
   Map<String, dynamic> toJson() => {
@@ -699,6 +719,8 @@ class LocalPlaylist {
         if (importedAtMs != null) 'importedAtMs': importedAtMs,
         if (importTrackSourceIds.isNotEmpty)
           'importTrackSourceIds': importTrackSourceIds,
+        if (isImported) 'autoSyncEnabled': autoSyncEnabled,
+        if (lastSyncedAtMs != null) 'lastSyncedAtMs': lastSyncedAtMs,
       };
 
   factory LocalPlaylist.fromJson(Map<String, dynamic> json) {
@@ -734,6 +756,9 @@ class LocalPlaylist {
       importSourcePlaylistId: json['importSourcePlaylistId'] as String?,
       importedAtMs: (json['importedAtMs'] as num?)?.toInt(),
       importTrackSourceIds: sourceIds,
+      // Missing key (older saves) = default on for imported playlists.
+      autoSyncEnabled: json['autoSyncEnabled'] as bool? ?? true,
+      lastSyncedAtMs: (json['lastSyncedAtMs'] as num?)?.toInt(),
     );
   }
 }

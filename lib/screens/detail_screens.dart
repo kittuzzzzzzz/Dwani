@@ -5,6 +5,7 @@ import 'audio_pipeline_screen.dart';
 
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
+import '../providers/playlist_auto_sync_provider.dart';
 import '../providers/wake_alarm_provider.dart';
 import '../services/wake_alarm.dart';
 import 'wake_alarm_screen.dart';
@@ -13,6 +14,8 @@ import '../services/download_service.dart';
 import '../services/home_layout.dart';
 import '../services/home_widget_service.dart';
 import '../services/lyrics_romanizer.dart';
+import '../services/playlist_auto_sync.dart';
+import '../services/playlist_import.dart';
 import '../services/lyrics_service.dart';
 import '../services/shake_to_skip_service.dart';
 import '../services/ytmusic_service.dart';
@@ -386,6 +389,10 @@ class _CollectionDetailScreenState extends State<CollectionDetailScreen> {
                             ),
                           ],
                         ),
+                        if (localPl != null && localPl.isImported) ...[
+                          const SizedBox(height: 14),
+                          _ImportedPlaylistSyncCard(playlist: localPl),
+                        ],
                       ],
                     ),
                   ),
@@ -3900,6 +3907,86 @@ class _PreviewControlBtn extends StatelessWidget {
         icon,
         size: size * 0.54,
         color: glass.isDark ? Colors.white : const Color(0xFF1E293B),
+      ),
+    );
+  }
+}
+
+/// Auto-sync controls for an imported playlist: source + last-synced
+/// label, weekly auto-sync toggle (default on), and manual Sync now.
+/// A failed sync leaves the playlist untouched and shows why.
+class _ImportedPlaylistSyncCard extends StatelessWidget {
+  final LocalPlaylist playlist;
+
+  const _ImportedPlaylistSyncCard({required this.playlist});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final library = context.read<DwaniLibraryProvider>();
+    DwaniPlaylistAutoSyncProvider? sync;
+    try {
+      sync = context.watch<DwaniPlaylistAutoSyncProvider>();
+    } on ProviderNotFoundException {
+      sync = null;
+    }
+    final syncing = sync?.isSyncing(playlist.id) ?? false;
+    final sourceLabel =
+        ImportSourceLabel.fromKey(playlist.importSource)?.label ??
+            playlist.importSource ??
+            'source';
+    return AuroraGlassCard(
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.sync_rounded, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Imported from $sourceLabel • '
+                  '${PlaylistAutoSync.lastSyncedLabel(playlist, DateTime.now())}',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (syncing)
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                TextButton(
+                  onPressed: sync == null
+                      ? null
+                      : () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          final outcome = await sync!.syncNow(playlist.id);
+                          messenger.showSnackBar(
+                            SnackBar(content: Text(outcome.message)),
+                          );
+                        },
+                  child: const Text('Sync now'),
+                ),
+            ],
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text('Auto-sync weekly'),
+            subtitle: const Text(
+              'Adds new songs from the source playlist. '
+              'Songs are never removed.',
+            ),
+            value: playlist.autoSyncEnabled,
+            onChanged: (value) =>
+                library.setPlaylistAutoSync(playlist.id, value),
+          ),
+        ],
       ),
     );
   }

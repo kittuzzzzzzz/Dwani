@@ -1307,6 +1307,7 @@ class DwaniLibraryProvider extends ChangeNotifier {
         songs: merged.songs,
         importedAtMs: now,
         importTrackSourceIds: merged.sourceIds,
+        lastSyncedAtMs: now,
       );
       final idx = _playlists.indexWhere((p) => p.id == existing.id);
       _playlists[idx] = updated;
@@ -1328,6 +1329,7 @@ class DwaniLibraryProvider extends ChangeNotifier {
       importSourcePlaylistId: sourcePlaylistId,
       importedAtMs: now,
       importTrackSourceIds: merged.sourceIds,
+      lastSyncedAtMs: now,
     );
     _playlists.insert(0, playlist);
     notifyListeners();
@@ -1337,6 +1339,27 @@ class DwaniLibraryProvider extends ChangeNotifier {
 
   Future<void> deletePlaylist(String playlistId) async {
     _playlists.removeWhere((p) => p.id == playlistId);
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+  }
+
+  /// Per-playlist weekly auto-sync toggle (imported playlists only;
+  /// default on). Turning it off never deletes songs.
+  Future<void> setPlaylistAutoSync(String playlistId, bool enabled) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0 || !_playlists[idx].isImported) return;
+    if (_playlists[idx].autoSyncEnabled == enabled) return;
+    _playlists[idx] = _playlists[idx].copyWith(autoSyncEnabled: enabled);
+    notifyListeners();
+    await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
+  }
+
+  /// Store the result of a successful playlist re-sync. Only called
+  /// on success, so a failed sync leaves the playlist untouched.
+  Future<void> applySyncedPlaylist(LocalPlaylist updated) async {
+    final idx = _playlists.indexWhere((p) => p.id == updated.id);
+    if (idx < 0) return;
+    _playlists[idx] = updated;
     notifyListeners();
     await _saveList(_keyPlaylists, _playlists, (p) => p.toJson());
   }

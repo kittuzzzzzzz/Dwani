@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../services/download_service.dart';
+import '../services/playlist_auto_sync.dart';
+import '../services/playlist_import.dart';
 import '../services/smart_playlists.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
@@ -955,7 +957,15 @@ class LibraryScreen extends StatelessWidget {
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                subtitle: Text(pl.isImported ? '${pl.songs.length} songs • Imported from ${pl.importSource}' : '${pl.songs.length} songs'),
+                                subtitle: Text(
+                                  pl.isImported
+                                      ? '${pl.songs.length} songs • '
+                                          'Imported from '
+                                          '${ImportSourceLabel.fromKey(pl.importSource)?.label ?? pl.importSource}'
+                                          ' • ${PlaylistAutoSync.lastSyncedLabel(pl, DateTime.now())}'
+                                          '${pl.autoSyncEnabled ? '' : ' • Auto-sync off'}'
+                                      : '${pl.songs.length} songs',
+                                ),
                                 trailing: IconButton(
                                   icon: const Icon(
                                     Icons.delete_outline_rounded,
