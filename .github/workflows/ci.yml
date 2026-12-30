@@ -1,0 +1,44 @@
+# Spotune CI — analyze + test on every push to main and every PR.
+#
+# Manual step (the GitHub connector cannot push workflow files):
+# copy this file to .github/workflows/ci.yml in the repository and
+# commit it (GitHub web UI: Add file -> Create new file, or a normal
+# local `git push`). It then runs automatically; no secrets needed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    name: Analyze and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
