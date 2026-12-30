@@ -678,14 +678,16 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
             return false
         }
         return try {
-            if (!Virtualizer.getStrengthSupported()) {
-                releaseVirtualizer(sessionId)
-                return false
-            }
             val virtualizer = virtualizers.getOrPut(sessionId) {
                 // Priority 0: share the session with the equalizer /
                 // loudness enhancer instead of taking it over.
                 Virtualizer(0, sessionId)
+            }
+            // getStrengthSupported() is an instance method on
+            // Virtualizer (not static) — check it on the effect.
+            if (!virtualizer.strengthSupported) {
+                releaseVirtualizer(sessionId)
+                return false
             }
             virtualizer.setStrength(strength.toShort())
             virtualizer.enabled = true
