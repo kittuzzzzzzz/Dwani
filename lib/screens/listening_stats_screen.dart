@@ -6,9 +6,11 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/dwani_provider.dart';
 import '../services/listening_stats.dart';
+import '../services/stats_share.dart';
 import '../theme/dwani_theme.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/aurora_glass.dart';
+import '../widgets/stats_share_card.dart';
 
 /// "Your month in music" — listening stats from recorded play events,
 /// with all-time top songs/artists from aggregate play counts so the
@@ -103,6 +105,14 @@ class _ListeningStatsScreenState extends State<ListeningStatsScreen> {
                   color: isDark ? Colors.white : null,
                 ),
               ),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.share_rounded),
+                  tooltip: 'Share stats card',
+                  onPressed: () => _shareStatsCard(context, library),
+                ),
+                const SizedBox(width: 6),
+              ],
             ),
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
@@ -114,6 +124,20 @@ class _ListeningStatsScreenState extends State<ListeningStatsScreen> {
                     _emptyState(context, glass, isDark)
                   else ...[
                     _summaryGrid(context, glass, isDark, monthEvents),
+                    if (monthEvents.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: () =>
+                              _shareStatsCard(context, library),
+                          icon: const Icon(Icons.share_rounded, size: 19),
+                          label: Text(
+                            'Share my ${_monthNames[_month - 1]} card',
+                          ),
+                        ),
+                      ),
+                    ],
                     if (monthEvents.isEmpty) ...[
                       const SizedBox(height: 16),
                       AuroraGlassCard(
@@ -197,6 +221,29 @@ class _ListeningStatsScreenState extends State<ListeningStatsScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  void _shareStatsCard(
+      BuildContext context, DwaniLibraryProvider library) {
+    final data =
+        StatsShareData.fromEvents(library.playEvents, _year, _month);
+    if (!data.hasPlays) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No plays recorded in ${data.monthLabel} yet — play '
+            'some songs first, then share your card.',
+          ),
+        ),
+      );
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _StatsShareSheet(data: data),
     );
   }
 
@@ -524,6 +571,153 @@ class _ListeningStatsScreenState extends State<ListeningStatsScreen> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Preview of the shareable stats card with Share / Save actions.
+/// The card is captured from its [RepaintBoundary] at 3x so the PNG
+/// stays crisp in chats and stories.
+class _StatsShareSheet extends StatefulWidget {
+  final StatsShareData data;
+
+  const _StatsShareSheet({required this.data});
+
+  @override
+  State<_StatsShareSheet> createState() => _StatsShareSheetState();
+}
+
+class _StatsShareSheetState extends State<_StatsShareSheet> {
+  final GlobalKey _cardKey = GlobalKey();
+  bool _busy = false;
+
+  Future<List<int>?> _capture() async {
+    // Make sure the preview has painted before capturing it.
+    await WidgetsBinding.instance.endOfFrame;
+    return captureBoundaryPng(_cardKey);
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _share(BuildContext buttonContext) async {
+    if (_busy) return;
+    // Capture the share-sheet anchor before any async gap (iPad).
+    Rect? origin;
+    final box = buttonContext.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize) {
+      origin = box.localToGlobal(Offset.zero) & box.size;
+    }
+    setState(() => _busy = true);
+    try {
+      final png = await _capture();
+      if (png == null) {
+        _showMessage('Could not render the card — try again.');
+        return;
+      }
+      final result = await shareStatsCardPng(
+        png,
+        widget.data,
+        sharePositionOrigin: origin,
+      );
+      if (!mounted) return;
+      if (result.outcome == StatsShareOutcome.savedFallback) {
+        _showMessage(
+          'Share sheet unavailable — card saved to '
+          '${result.savedPath}',
+        );
+      } else {
+        Navigator.of(context).maybePop();
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _save() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final png = await _capture();
+      if (png == null) {
+        _showMessage('Could not render the card — try again.');
+        return;
+      }
+      final file = await saveStatsCardPng(png, widget.data);
+      _showMessage('Stats card saved to ${file.path}');
+    } catch (_) {
+      _showMessage('Could not save the card on this device.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Share your ${widget.data.monthLabel}',
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.contain,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: RepaintBoundary(
+                    key: _cardKey,
+                    child: StatsShareCard(data: widget.data),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : _save,
+                    icon: const Icon(Icons.download_rounded, size: 19),
+                    label: const Text('Save image'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Builder(
+                    builder: (buttonContext) => FilledButton.icon(
+                      onPressed:
+                          _busy ? null : () => _share(buttonContext),
+                      icon: _busy
+                          ? const SizedBox(
+                              width: 17,
+                              height: 17,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : const Icon(Icons.share_rounded, size: 19),
+                      label: const Text('Share'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
