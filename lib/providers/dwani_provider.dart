@@ -72,6 +72,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
       'dwani_background_album_art_enabled';
   static const _keyBackgroundAlbumArtBlur =
       'dwani_background_album_art_blur';
+  static const _keyVisualizerEnabled = 'dwani_visualizer_enabled';
   static const _keySmartDownloadsEnabled = 'dwani_smart_downloads_enabled';
   static const _keySmartDownloadLiked = 'dwani_smart_download_liked';
   static const _keySmartWifiOnly = 'dwani_smart_download_wifi_only';
@@ -127,6 +128,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
   // player. On by default; blur is user-adjustable.
   bool _backgroundAlbumArtEnabled = true;
   double _backgroundAlbumArtBlur = BackgroundAlbumArt.defaultBlurSigma;
+  // Beat-synced waveform/spectrum in Now Playing. On by default
+  // (existing behaviour); turning it off stops native audio capture
+  // entirely, which also saves battery and avoids the mic permission.
+  bool _visualizerEnabled = true;
   bool _smartDownloadsEnabled = false;
   bool _smartDownloadLiked = true;
   bool _smartWifiOnly = true;
@@ -182,6 +187,7 @@ class DwaniSettingsProvider extends ChangeNotifier {
   bool get fullCoverArtEnabled => _fullCoverArtEnabled;
   bool get canvasFullCoverEnabled => _canvasFullCoverEnabled;
   bool get backgroundAlbumArtEnabled => _backgroundAlbumArtEnabled;
+  bool get visualizerEnabled => _visualizerEnabled;
   double get backgroundAlbumArtBlur => _backgroundAlbumArtBlur;
   bool get smartDownloadsEnabled => _smartDownloadsEnabled;
   bool get smartDownloadLiked => _smartDownloadLiked;
@@ -308,6 +314,10 @@ class DwaniSettingsProvider extends ChangeNotifier {
       prefs.getDouble(_keyBackgroundAlbumArtBlur) ??
           BackgroundAlbumArt.defaultBlurSigma,
     );
+    _visualizerEnabled = prefs.getBool(_keyVisualizerEnabled) ?? true;
+    if (!_visualizerEnabled) {
+      unawaited(AudioVisualizerService.instance.stop());
+    }
     _smartDownloadsEnabled =
         prefs.getBool(_keySmartDownloadsEnabled) ?? false;
     _smartDownloadLiked = prefs.getBool(_keySmartDownloadLiked) ?? true;
@@ -540,6 +550,19 @@ class DwaniSettingsProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyBackgroundAlbumArt, enabled);
+  }
+
+  Future<void> setVisualizerEnabled(bool enabled) async {
+    if (_visualizerEnabled == enabled) return;
+    _visualizerEnabled = enabled;
+    notifyListeners();
+    if (!enabled) {
+      // Release native capture immediately, even if a visualizer
+      // widget is still mounted somewhere behind this screen.
+      unawaited(AudioVisualizerService.instance.stop());
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyVisualizerEnabled, enabled);
   }
 
   Future<void> setBackgroundAlbumArtBlur(double blur) async {

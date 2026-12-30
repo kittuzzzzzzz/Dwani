@@ -973,6 +973,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'YouTube Music style',
       'Quick picks',
       'Background Album Art',
+      'Visualizer',
+      'Spectrum',
+      'Waveform',
       'Background Art',
       'Blur',
       'Album Art Background',
@@ -1909,6 +1912,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ),
                                   ),
                                 ),
+                              _SettingsGlassDivider(isDark: isDark),
+                              _SettingsGlassRow(
+                                isDark: isDark,
+                                title: 'Visualizer',
+                                subtitle:
+                                    'Beat-synced waveform and spectrum in Now Playing. Off stops audio capture and saves battery.',
+                                trailing: Switch(
+                                  value: settings.visualizerEnabled,
+                                  activeThumbColor: Colors.white,
+                                  activeTrackColor: glass.accentPrimary,
+                                  onChanged: (val) =>
+                                      settings.setVisualizerEnabled(val),
+                                ),
+                                onTap: () => settings.setVisualizerEnabled(
+                                  !settings.visualizerEnabled,
+                                ),
+                              ),
                               _SettingsGlassDivider(isDark: isDark),
                               _SettingsGlassRow(
                                 isDark: isDark,

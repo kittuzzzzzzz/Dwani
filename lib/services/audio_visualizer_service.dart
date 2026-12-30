@@ -153,6 +153,7 @@ class AudioVisualizerService {
   Future<void> stop() async {
     _isStarted = false;
     _nativeActive = false;
+    needsPermission.value = false;
     _lastNativeFrameAt = null;
     frame.value = VisualizerFrame.idle;
     if (!isSupportedPlatform) return;

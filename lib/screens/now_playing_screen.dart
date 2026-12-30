@@ -801,7 +801,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           ),
 
         // Neon Cyan-to-Magenta Beat-Synced Waveform Visualizer
-        if (isWidePanel || !_showLyrics)
+        if (context.select<DwaniSettingsProvider, bool>(
+              (s) => s.visualizerEnabled,
+            ) &&
+            (isWidePanel || !_showLyrics))
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 6, 24, 2),
             child: _NeonPulseWaveform(
@@ -1519,7 +1522,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           _buildInlineLyricsStrip(song),
 
         // Technical dB Spectrum Analyzer
-        if (isWidePanel || !_showLyrics)
+        if (context.select<DwaniSettingsProvider, bool>(
+              (s) => s.visualizerEnabled,
+            ) &&
+            (isWidePanel || !_showLyrics))
           Padding(
             padding: EdgeInsets.fromLTRB(
               18,
@@ -2481,9 +2487,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   child: ValueListenableBuilder<VisualizerFrame>(
                     valueListenable: AudioVisualizerService.instance.frame,
                     builder: (context, frame, _) {
+                      final visualizerOn = context
+                          .select<DwaniSettingsProvider, bool>(
+                            (s) => s.visualizerEnabled,
+                          );
                       return CustomPaint(
                         painter: _CyberOrbitalHudPainter(
-                          beat: isPlaying ? frame.beat : 0.0,
+                          beat: isPlaying && visualizerOn ? frame.beat : 0.0,
                           isPlaying: isPlaying,
                           showTelemetry: showTelemetry,
                           specLabel: 'AUDIO_FREQ // 44.1 kHz // HI-RES',
@@ -3704,6 +3714,17 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   _showSleepTimerSheet(context, player);
                 },
               ),
+              Consumer<DwaniSettingsProvider>(
+                builder: (ctx, settings, _) => SwitchListTile(
+                  secondary: const Icon(Icons.graphic_eq_rounded),
+                  title: const Text('Visualizer'),
+                  subtitle: const Text(
+                    'Beat-synced waveform in Now Playing',
+                  ),
+                  value: settings.visualizerEnabled,
+                  onChanged: (val) => settings.setVisualizerEnabled(val),
+                ),
+              ),
               if (player.settings.normalizeVolumeEnabled &&
                   player.currentLoudnessDb != null)
                 ListTile(
@@ -3921,12 +3942,24 @@ class _NeonPulseWaveformState extends State<_NeonPulseWaveform>
             key: const ValueKey('neon_pulse_waveform'),
             height: 50,
             width: double.infinity,
-            child: CustomPaint(
-              painter: _NeonWaveformPainter(
-                bands: List<double>.of(_displayBands, growable: false),
-                beat: _displayBeat,
-                isPlaying: widget.isPlaying,
-              ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _NeonWaveformPainter(
+                      bands: List<double>.of(_displayBands, growable: false),
+                      beat: _displayBeat,
+                      isPlaying: widget.isPlaying,
+                    ),
+                  ),
+                ),
+                if (needsPerm)
+                  const Text(
+                    'Tap to allow visualizer permission',
+                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+              ],
             ),
           ),
         );
@@ -4751,12 +4784,24 @@ class _CyberHudSpectrumAnalyzerState extends State<_CyberHudSpectrumAnalyzer>
             key: const ValueKey('cyber_hud_spectrum'),
             height: widget.height,
             width: double.infinity,
-            child: CustomPaint(
-              painter: _CyberSpectrumPainter(
-                bands: List<double>.of(_displayBands, growable: false),
-                beat: _displayBeat,
-                isPlaying: widget.isPlaying,
-              ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _CyberSpectrumPainter(
+                      bands: List<double>.of(_displayBands, growable: false),
+                      beat: _displayBeat,
+                      isPlaying: widget.isPlaying,
+                    ),
+                  ),
+                ),
+                if (needsPerm)
+                  const Text(
+                    'Tap to allow visualizer permission',
+                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+              ],
             ),
           ),
         );
