@@ -120,6 +120,12 @@ object DwaniWidgetBridge {
     const val ACTION_NEXT = "com.music.dwani.dwani_music.widget.NEXT"
     const val ACTION_PREVIOUS = "com.music.dwani.dwani_music.widget.PREVIOUS"
     const val ACTION_TOGGLE_LIKE = "com.music.dwani.dwani_music.widget.TOGGLE_LIKE"
+    const val ACTION_OPEN_QUEUE = "com.music.dwani.dwani_music.widget.OPEN_QUEUE"
+    const val EXTRA_OPEN_QUEUE = "com.music.dwani.dwani_music.OPEN_QUEUE"
+
+    /** Set when the app is cold-started from the widget queue button. */
+    @Volatile
+    var pendingOpenQueue: Boolean = false
 
     @Volatile
     private var activeChannel: MethodChannel? = null
@@ -180,6 +186,11 @@ object DwaniWidgetBridge {
                 DwaniWidgetUpdater.updateAllWidgets(context.applicationContext)
                 result.success(true)
             }
+            "consumePendingOpenQueue" -> {
+                val pending = pendingOpenQueue
+                pendingOpenQueue = false
+                result.success(pending)
+            }
             "isPinSupported" -> {
                 result.success(isPinSupported(context))
             }
@@ -223,11 +234,29 @@ object DwaniWidgetBridge {
             ACTION_NEXT -> "next"
             ACTION_PREVIOUS -> "previous"
             ACTION_TOGGLE_LIKE -> "toggleLike"
+            ACTION_OPEN_QUEUE -> "openQueue"
             else -> return false
         }
 
         val state = DwaniWidgetState.load(context)
         val channel = activeChannel
+        if (command == "openQueue") {
+            // Bring the app forward, then open the queue sheet. On a
+            // cold start there is no channel yet, so the launch extra
+            // is captured as a pending request for the Dart shell.
+            launchMainActivity(context, openQueue = channel == null)
+            if (channel != null) {
+                mainHandler.post {
+                    try {
+                        channel.invokeMethod(
+                            "onWidgetAction",
+                            mapOf("action" to command),
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
+            return true
+        }
         if (channel != null) {
             if (!state.hasTrack && command == "playPause") {
                 launchMainActivity(context)
@@ -276,9 +305,10 @@ object DwaniWidgetBridge {
         return true
     }
 
-    fun launchMainActivity(context: Context) {
+    fun launchMainActivity(context: Context, openQueue: Boolean = false) {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (openQueue) putExtra(EXTRA_OPEN_QUEUE, true)
         }
         try {
             context.startActivity(intent)
@@ -404,7 +434,10 @@ object DwaniWidgetUpdater {
                     },
                 )
                 views.setTextColor(R.id.widget_status_label, statusColor)
+            }
 
+            // Like button on both widgets (player + mini).
+            run {
                 if (state.isLiked) {
                     views.setImageViewResource(
                         R.id.widget_btn_like,
@@ -422,6 +455,9 @@ object DwaniWidgetUpdater {
                     )
                     views.setInt(R.id.widget_btn_like, "setColorFilter", controlIconTint)
                 }
+            }
+            if (!isMini) {
+                views.setInt(R.id.widget_btn_queue, "setColorFilter", controlIconTint)
             }
 
             val baseReqCode = (if (isMini) 2000 else 1000) + (appWidgetId and 0xFF) * 10
@@ -456,14 +492,23 @@ object DwaniWidgetUpdater {
                     baseReqCode + 3,
                 ),
             )
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_like,
+                createActionPendingIntent(
+                    context,
+                    providerClass,
+                    DwaniWidgetBridge.ACTION_TOGGLE_LIKE,
+                    baseReqCode + 4,
+                ),
+            )
             if (!isMini) {
                 views.setOnClickPendingIntent(
-                    R.id.widget_btn_like,
+                    R.id.widget_btn_queue,
                     createActionPendingIntent(
                         context,
                         providerClass,
-                        DwaniWidgetBridge.ACTION_TOGGLE_LIKE,
-                        baseReqCode + 4,
+                        DwaniWidgetBridge.ACTION_OPEN_QUEUE,
+                        baseReqCode + 5,
                     ),
                 )
             }
@@ -516,7 +561,7 @@ object DwaniWidgetUpdater {
                 conn.inputStream.use { input ->
                     val decoded = BitmapFactory.decodeStream(input)
                     if (decoded != null) {
-                        rounded = createRoundedSquareBitmap(decoded, 224, 34f)
+                        rounded = createRoundedSquareBitmap(decoded, 320, 48f)
                         if (decoded !== rounded) {
                             decoded.recycle()
                         }

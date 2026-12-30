@@ -24,8 +24,8 @@
 
         <ImageView
             android:id="@+id/widget_artwork"
-            android:layout_width="80dp"
-            android:layout_height="80dp"
+            android:layout_width="96dp"
+            android:layout_height="96dp"
             android:contentDescription="Album artwork"
             android:scaleType="centerCrop"
             android:src="@mipmap/ic_launcher" />
@@ -171,6 +171,21 @@
                     android:padding="7dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_widget_next" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <ImageButton
+                    android:id="@+id/widget_btn_queue"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="@drawable/widget_control_pill_bg"
+                    android:contentDescription="Open queue"
+                    android:padding="7dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_widget_queue" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

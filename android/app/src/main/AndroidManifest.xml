@@ -77,6 +77,7 @@
                 <action android:name="com.music.dwani.dwani_music.widget.NEXT" />
                 <action android:name="com.music.dwani.dwani_music.widget.PREVIOUS" />
                 <action android:name="com.music.dwani.dwani_music.widget.TOGGLE_LIKE" />
+                <action android:name="com.music.dwani.dwani_music.widget.OPEN_QUEUE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -92,6 +93,7 @@
                 <action android:name="com.music.dwani.dwani_music.widget.PLAY_PAUSE" />
                 <action android:name="com.music.dwani.dwani_music.widget.NEXT" />
                 <action android:name="com.music.dwani.dwani_music.widget.PREVIOUS" />
+                <action android:name="com.music.dwani.dwani_music.widget.TOGGLE_LIKE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

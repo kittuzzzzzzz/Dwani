@@ -10,12 +10,12 @@ enum DwaniAppWidgetKind {
   player(
     wireId: 'player',
     title: 'Spotune Now Playing',
-    subtitle: '4×2 • Artwork, progress bar, like & controls',
+    subtitle: '4×2 • Large artwork, like, queue & controls',
   ),
   mini(
     wireId: 'mini',
     title: 'Spotune Mini Bar',
-    subtitle: '4×1 • Compact frosted glass control bar',
+    subtitle: '4×1 • Compact bar with artwork, like & controls',
   );
 
   final String wireId;
@@ -46,6 +46,9 @@ class HomeWidgetService {
   Future<void> Function()? onSkipPreviousRequested;
   Future<void> Function()? onToggleLikeRequested;
 
+  /// Widget queue button: bring the app forward and open the queue.
+  Future<void> Function()? onOpenQueueRequested;
+
   String? _lastVideoId;
   bool? _lastIsPlaying;
   bool? _lastIsLiked;
@@ -69,6 +72,8 @@ class HomeWidgetService {
         await onSkipPreviousRequested?.call();
       case 'toggleLike':
         await onToggleLikeRequested?.call();
+      case 'openQueue':
+        await onOpenQueueRequested?.call();
     }
     return null;
   }
@@ -133,6 +138,19 @@ class HomeWidgetService {
         'accentTertiaryColor': glass.accentTertiary.toARGB32(),
       });
     } catch (_) {}
+  }
+
+  /// True once when the app was cold-started from the widget queue
+  /// button; the shell opens the queue sheet and clears the flag.
+  Future<bool> consumePendingOpenQueue() async {
+    if (!isSupported) return false;
+    try {
+      final pending =
+          await _channel.invokeMethod<bool>('consumePendingOpenQueue');
+      return pending ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> isPinSupported() async {

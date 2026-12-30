@@ -6,9 +6,11 @@ import 'package:provider/provider.dart';
 
 import '../providers/dwani_provider.dart';
 import '../services/app_update_service.dart';
+import '../services/home_widget_service.dart';
 import '../widgets/app_update_sheet.dart';
 import '../widgets/liquid_glass_nav_bar.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/queue_sheet.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
 import 'search_screen.dart';
@@ -55,8 +57,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       if (!mounted) return;
       unawaited(showAppUpdateSheet(context));
     };
+    HomeWidgetService.instance.onOpenQueueRequested = () async {
+      if (!mounted) return;
+      _showQueueSheet();
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_checkForAppUpdateOnLaunch());
+      unawaited(_consumeWidgetQueueRequest());
     });
   }
 
@@ -74,9 +81,32 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _consumeWidgetQueueRequest() async {
+    if (await HomeWidgetService.instance.consumePendingOpenQueue()) {
+      if (mounted) _showQueueSheet();
+    }
+  }
+
+  void _showQueueSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.65,
+        minChildSize: 0.4,
+        maxChildSize: 0.92,
+        expand: false,
+        builder: (_, scrollController) =>
+            QueueSheetContent(scrollController: scrollController),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     AppUpdateService.instance.onOpenUpdateSheetRequested = null;
+    HomeWidgetService.instance.onOpenQueueRequested = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

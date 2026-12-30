@@ -386,6 +386,7 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         }
 
         captureUpdateSheetExtra(intent)
+        captureWidgetQueueExtra(intent)
 
         val appUpdaterChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -449,6 +450,12 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         setIntent(intent)
         if (captureUpdateSheetExtra(intent)) {
             updaterChannel?.invokeMethod("openUpdateSheet", null)
+        }
+        if (captureWidgetQueueExtra(intent)) {
+            widgetChannel?.invokeMethod(
+                "onWidgetAction",
+                mapOf("action" to "openQueue"),
+            )
         }
         if (intent.getBooleanExtra(WakeAlarmScheduler.EXTRA_OPEN_ALARM, false)) {
             // The pending firing also stays stored for consumePending;
@@ -1040,6 +1047,19 @@ class MainActivity : AudioServiceActivity(), SensorEventListener {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    private fun captureWidgetQueueExtra(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val open = intent.getBooleanExtra(
+            DwaniWidgetBridge.EXTRA_OPEN_QUEUE,
+            false,
+        )
+        if (open) {
+            DwaniWidgetBridge.pendingOpenQueue = true
+            intent.removeExtra(DwaniWidgetBridge.EXTRA_OPEN_QUEUE)
+        }
+        return open
     }
 
     private fun captureUpdateSheetExtra(intent: Intent?): Boolean {
