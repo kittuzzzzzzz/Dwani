@@ -3336,8 +3336,8 @@ void main() {
     // Clear search and scroll to footer
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('Spotune v1.3.0'), 220);
-    expect(find.text('Spotune v1.3.0'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Spotune v1.4.0'), 220);
+    expect(find.text('Spotune v1.4.0'), findsOneWidget);
   });
 
   testWidgets('All UI screens render dark aurora glassmorphism containers under DwaniTheme.dark',

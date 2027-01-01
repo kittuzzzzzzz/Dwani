@@ -301,7 +301,7 @@ class RadioBrowserClient {
   ];
 
   static const String userAgent =
-      'Spotune/1.3.0 (live radio; +https://github.com/kittuzzzzzzz/Dwani)';
+      'Spotune/1.4.0 (live radio; +https://github.com/kittuzzzzzzz/Dwani)';
 
   final http.Client _client;
   final bool _ownsClient;
